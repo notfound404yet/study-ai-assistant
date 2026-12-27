@@ -302,22 +302,6 @@
 
 /* Status bars */
 
-.saia-warning {
-  flex: 0 0 auto;
-  padding: 6px 12px;
-  background: var(--background-modifier-warning, rgba(255, 193, 7, 0.15));
-  color: var(--text-normal);
-  font-size: 12px;
-  line-height: 1.5;
-  border-bottom: 1px solid var(--background-modifier-border);
-}
-
-.saia-warning-text {
-  word-break: break-word;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
 .saia-error {
   flex: 0 0 auto;
   display: flex;

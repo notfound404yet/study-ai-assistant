@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.1
+
+- 移除所有「页面渲染截图与系统截屏可能不同」类提示：面板顶部的橙色警告条、截图完成后的 `Notice`、框选工具栏中的提示文字均不再出现；框选结果也不再附带 `limitations` 数据。SnapDOM 返回的渲染 warnings（包括未知 code 如 `reconcile-risk`）不再映射为中文提示，也不会转成任何用户可见文本。
+- 清理对应实现：`capture.mjs` 移除 `mapSnapdomWarnings`、`describeLimitations` 及相关常量，`captureViewport` 返回对象不再包含 `limitations`；`plugin.mjs` 移除 `warning` 状态与警告 `Notice`；`panel.mjs` 移除警告条 DOM 与 `setWarning`；`styles.css` 移除 `.saia-warning` / `.saia-warning-text` 样式；`SelectionOverlay` 不再接收或回传 `limitations`。空白图重试仍保留：重试成功则直接采用第二张画布，两次均为空白仍报「截图失败：截图引擎返回空白图像，请重试」。
+- 保留全部真实错误提示：捕获失败（`_handleCaptureError`）、空白图重试失败、导入失败、裁剪失败、请求失败以及配置/发送拦截等 `Notice` 与面板错误框保持不变；未用全局隐藏样式掩盖错误框。
+- 文档：README 新增分辨率事实说明——原分辨率截图在用户截图中显示为 2732×2048，聊天界面展示时可能再压缩；DeepSeek 官方 vision 文档（https://api-docs.deepseek.com/guides/vision/）说明图片在服务端会自动调整到约 1300×1300、每张图最多约 1024 tokens，因此「原分辨率」不保证提高 DeepSeek 的识别效果，插件仍按设置生成原图。
+- 版本号更新为 0.7.1（`manifest.json`、`package.json`、`package-lock.json`、`versions.json` 保留历史版本）；未改动截图引擎、分辨率计算、发送逻辑与请求超时（120 秒）。
+- 测试更新：原警告映射测试改为验证模块不再导出 `mapSnapdomWarnings` / `describeLimitations`，`captureViewport` 遇到含 `reconcile-risk` 在内的 warnings 仍只渲染一次、编码一次且结果不含 `limitations`；新增 0.7.1 静态与行为测试，确认警告界面不再出现、真实错误提示仍在、截图成功路径不变。
+
 ## 0.7.0
 
 - 新增设置项「截图清晰度」（`captureQuality`，可选 `fast` / `original`，默认 `fast`），在普通设置弹框与系统设置页的下拉框均可切换，并纳入设置序列化与迁移（旧配置自动补 `fast`，不涉及 `secretStorage`）。选项文案为「快速（当前上限，响应快）」与「原分辨率（使用设备真实像素倍率，更清晰，可能更占内存）」。

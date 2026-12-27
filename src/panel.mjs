@@ -135,11 +135,6 @@ export class ChatPanel {
     });
     this.messagesEl.appendChild(this.emptyEl);
 
-    this.warningEl = createEl(doc, 'div', 'saia-warning', { role: 'status' });
-    this.warningEl.hidden = true;
-    this.warningTextEl = createEl(doc, 'span', 'saia-warning-text');
-    this.warningEl.appendChild(this.warningTextEl);
-
     this.errorEl = createEl(doc, 'div', 'saia-error', { role: 'alert' });
     this.errorEl.hidden = true;
     this.errorTextEl = createEl(doc, 'span', 'saia-error-text');
@@ -255,7 +250,6 @@ export class ChatPanel {
     this.panelEl.appendChild(this.headerEl);
     this.panelEl.appendChild(composer);
     this.panelEl.appendChild(this.attachEl);
-    this.panelEl.appendChild(this.warningEl);
     this.panelEl.appendChild(this.errorEl);
     this.panelEl.appendChild(this.messagesEl);
 
@@ -696,10 +690,6 @@ export class ChatPanel {
   }
 
   renderStatus() {
-    const warning = typeof this.plugin.warning === 'string' ? this.plugin.warning.trim() : '';
-    this.warningEl.hidden = !warning;
-    this.warningTextEl.textContent = warning;
-
     const err = this.plugin.error;
     let text = '';
     let retry = false;
@@ -726,12 +716,6 @@ export class ChatPanel {
     } else {
       this.plugin.error = null;
     }
-    this.renderStatus();
-  }
-
-  setWarning(message) {
-    if (this.destroyed) return;
-    this.plugin.warning = typeof message === 'string' && message.trim() ? message.trim() : null;
     this.renderStatus();
   }
 

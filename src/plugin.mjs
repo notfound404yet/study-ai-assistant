@@ -40,7 +40,7 @@ import { StudyAiAssistantSettingTab } from './settings-tab.mjs';
 import { StudyAiAssistantSettingsModal } from './settings-modal.mjs';
 import { StudyAiAssistantAdvancedSettingsModal } from './advanced-settings-modal.mjs';
 import { checkModelAttachment } from './providers.mjs';
-import { captureVisibleRoot, describeLimitations } from './capture.mjs';
+import { captureVisibleRoot } from './capture.mjs';
 import { importImageFile } from './import.mjs';
 
 const LOG_PREFIX = '[study-ai-assistant] ';
@@ -52,7 +52,6 @@ export default class StudyAiAssistantPlugin extends Plugin {
   draft = '';
   sending = false;
   error = null;
-  warning = null;
   capturing = false;
   selectionOverlay = null;
   apiKey = '';
@@ -77,7 +76,6 @@ export default class StudyAiAssistantPlugin extends Plugin {
     this.draft = '';
     this.sending = false;
     this.error = null;
-    this.warning = null;
     this.capturing = false;
     this.panelSide = null;
     this.safeArea = null;
@@ -375,7 +373,6 @@ export default class StudyAiAssistantPlugin extends Plugin {
     this.pendingAttachment = null;
     this.draft = '';
     this.error = null;
-    this.warning = null;
     if (this.panel) {
       this.panel.clearInput();
       this.panel.render();
@@ -477,14 +474,12 @@ export default class StudyAiAssistantPlugin extends Plugin {
         label: '全屏截图',
       };
       this.error = null;
-      this.warning = describeLimitations(result.limitations) || null;
     } catch (err) {
       this._handleCaptureError(err);
       return;
     }
     this.openPanel();
     this.panel.render();
-    if (this.warning) new Notice(this.warning, 6000);
   }
 
   async startSelectionCapture() {
@@ -520,13 +515,11 @@ export default class StudyAiAssistantPlugin extends Plugin {
       const win = this.rootEl.ownerDocument.defaultView || window;
       const vv = getVisualViewportRect(win);
       this.error = null;
-      this.warning = null;
-      const overlay = new SelectionOverlay(this, this.rootEl, {
+        const overlay = new SelectionOverlay(this, this.rootEl, {
         captureCanvas: result.canvas,
         dataUrl: result.dataUrl,
         backdropImage: backdrop.img,
         viewRect: { left: vv.left, top: vv.top, width: vv.width, height: vv.height },
-        limitations: result.limitations,
       });
       this.rootEl.classList.add('is-selecting');
       this.selectionOverlay = overlay;
@@ -552,10 +545,8 @@ export default class StudyAiAssistantPlugin extends Plugin {
       label: '框选截图',
     };
     this.error = null;
-    this.warning = describeLimitations(details.limitations) || null;
     this.openPanel();
     if (this.panel) this.panel.render();
-    if (this.warning) new Notice(this.warning, 6000);
   }
 
   cancelSelection() {
@@ -587,8 +578,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
       const message = err && typeof err.message === 'string' ? err.message : '';
       const text = message.startsWith('导入失败') ? message : '导入失败：处理图片时出错，请重试';
       this.error = { text, retry: false };
-      this.warning = null;
-      new Notice(text, 6000);
+        new Notice(text, 6000);
       this.openPanel();
       if (this.panel) this.panel.render();
       return;
@@ -596,7 +586,6 @@ export default class StudyAiAssistantPlugin extends Plugin {
     if (this._destroyed || seq !== this._importSeq) return;
     this.pendingAttachment = attachment;
     this.error = null;
-    this.warning = null;
     this.openPanel();
     if (this.panel) this.panel.render();
   }
@@ -618,7 +607,6 @@ export default class StudyAiAssistantPlugin extends Plugin {
     const message = this._errorMessage(err);
     const text = message.startsWith('截图失败') ? message : `截图失败：${message}`;
     this.error = { text, retry: false };
-    this.warning = null;
     new Notice(text, 6000);
     if (this.panel && this.panel.isOpen) this.panel.render();
   }
@@ -732,8 +720,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
       }
       if (this.pendingAttachment === attachment) this.pendingAttachment = null;
       this.error = null;
-      this.warning = null;
-      if (panel) {
+        if (panel) {
         panel.render();
         panel.scrollToBottom();
       }

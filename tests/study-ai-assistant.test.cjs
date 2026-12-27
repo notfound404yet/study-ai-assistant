@@ -1502,37 +1502,17 @@ test('buildSnapdomOptions configures the viewport SnapDOM capture', () => {
   assert.deepEqual(rect.clip, { x: 50, y: 30, width: 640, height: 480 });
 });
 
-test('mapSnapdomWarnings maps codes to static safe details and counts duplicates', () => {
-  assert.deepEqual(K.mapSnapdomWarnings([]), []);
-  assert.deepEqual(K.mapSnapdomWarnings(undefined), []);
-  assert.deepEqual(K.mapSnapdomWarnings('oops'), []);
-  const secretUrl = 'https://secret.example/path?token=sk-secret-123456';
-  const mapped = K.mapSnapdomWarnings([
-    { code: 'image-fallback', message: secretUrl, detail: { url: secretUrl, token: 'sk-secret-123456' } },
-    { code: 'image-fallback', message: 'another https://secret.example/a' },
-    { code: 'canvas-tainted', message: secretUrl },
-    { code: 'unknown-thing', message: secretUrl },
-    { code: '<script>', message: secretUrl },
-    null,
-    'image-fallback',
-  ]);
-  assert.equal(mapped.length, 4);
-  const image = mapped.find((x) => x.type === 'image-fallback');
-  assert.equal(image.count, 2);
-  assert.equal(typeof image.detail, 'string');
-  assert.ok(image.detail.length > 0);
-  assert.equal(image.detail.includes('http'), false);
-  const tainted = mapped.find((x) => x.type === 'canvas-tainted');
-  assert.equal(tainted.count, 1);
-  const unknown = mapped.find((x) => x.type === 'unknown-thing');
-  assert.equal(unknown.count, 1);
-  assert.equal(mapped.find((x) => x.type === 'render-warning').count, 1);
-  const json = JSON.stringify(mapped);
-  for (const bad of ['http', 'secret', 'token', 'sk-', '<script>']) assert.equal(json.includes(bad), false);
-  const text = K.describeLimitations(mapped);
-  assert.ok(text.includes('（2 处）'));
-  for (const bad of ['http', 'secret', 'token', 'sk-', '兼容', '回退']) assert.equal(text.includes(bad), false);
-  assert.equal(K.describeLimitations([]), '');
+test('0.7.1: capture module no longer maps SnapDOM warnings into user-facing text', () => {
+  assert.equal(K.mapSnapdomWarnings, undefined);
+  assert.equal(K.describeLimitations, undefined);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'capture.mjs'), 'utf8');
+  assert.equal(/mapSnapdomWarnings|describeLimitations|WARNING_DETAILS|WARNING_CODE_RE|limitations/.test(src), false);
+  assert.equal(/result\.warnings/.test(src), false);
+  assert.equal(src.includes('页面渲染截图与系统截屏'), false);
+  assert.equal(src.includes('部分页面效果未能完全还原'), false);
+  assert.equal(src.includes('首次栅格化为空'), false);
+  assert.equal(src.includes('reconcile-risk'), false);
+  assert.match(src, /BLANK_CAPTURE_MESSAGE = '截图失败：截图引擎返回空白图像，请重试'/);
 });
 
 test('sanitizeCaptureError redacts URLs, tokens and data URLs before truncating', () => {
@@ -1599,10 +1579,10 @@ test('captureViewport renders once through SnapDOM, excludes the assistant root 
   assert.equal(result.canvas, canvas);
   assert.equal(result.dataUrl, 'data:image/png;base64,QUJD');
   assert.equal(result.renderer, 'snapdom');
-  assert.deepEqual(result.limitations, []);
+  assert.equal('limitations' in result, false);
+  assert.equal('warnings' in result, false);
   assert.equal(result.scale, 1);
   assert.deepEqual(result.viewRect, { left: 0, top: 0, width: 1000, height: 800 });
-  assert.equal(K.describeLimitations(result.limitations), '');
 });
 
 test('captureViewport derives dpr from computeCaptureScale and keeps capture limits', async () => {
@@ -1630,31 +1610,35 @@ test('captureViewport derives dpr from computeCaptureScale and keeps capture lim
   assert.equal(seen.dpr, 1);
 });
 
-test('captureViewport turns SnapDOM warnings into static safe limitations', async () => {
+test('0.7.1: SnapDOM warnings (including reconcile-risk) never surface as user-facing text', async () => {
   const env = fakeCaptureEnv();
   const secretUrl = 'https://secret.example/path?token=sk-secret-123456';
   const warnings = [
     { code: 'image-fallback', message: `failed ${secretUrl}`, detail: { url: secretUrl, token: 'sk-secret-123456' } },
     { code: 'image-fallback', message: `again ${secretUrl}` },
+    { code: 'canvas-tainted', message: secretUrl },
+    { code: 'reconcile-risk', message: secretUrl },
     { code: 'weird-code', message: secretUrl },
   ];
+  const canvas = fakeCanvas();
+  const fake = fakeSnapdomResult(canvas, warnings);
   const result = await K.captureViewport({
     ...env,
-    snapdomImpl: () => Promise.resolve(fakeSnapdomResult(fakeCanvas(), warnings)),
+    snapdomImpl: () => Promise.resolve(fake),
   });
-  assert.equal(result.limitations.length, 2);
-  const image = result.limitations.find((x) => x.type === 'image-fallback');
-  assert.equal(image.count, 2);
-  assert.equal(typeof image.detail, 'string');
-  assert.equal(image.detail.includes('secret'), false);
-  const other = result.limitations.find((x) => x.type === 'weird-code');
-  assert.ok(other);
-  assert.equal(other.count, 1);
-  const serialized = JSON.stringify(result.limitations);
-  for (const bad of ['http', 'secret', 'token', 'sk-']) assert.equal(serialized.includes(bad), false);
-  const text = K.describeLimitations(result.limitations);
-  assert.ok(text.includes('（2 处）'));
-  for (const bad of ['http', 'secret', 'token', 'sk-', '兼容', '回退']) assert.equal(text.includes(bad), false);
+  assert.equal(fake.toCanvasCalls, 1);
+  assert.equal(fake.toPngCalls, 0);
+  assert.equal(canvas.encodeCalls, 1);
+  assert.equal(result.canvas, canvas);
+  assert.equal(result.dataUrl, 'data:image/png;base64,QUJD');
+  assert.equal(result.renderer, 'snapdom');
+  assert.equal('limitations' in result, false);
+  assert.equal('warnings' in result, false);
+  const serialized = JSON.stringify(result);
+  for (const bad of ['https', 'secret', 'token', 'sk-', 'reconcile-risk', 'image-fallback', 'canvas-tainted',
+    '页面渲染截图与系统截屏', '部分页面效果未能完全还原', 'weird-code']) {
+    assert.equal(serialized.includes(bad), false, `result leaked ${bad}`);
+  }
 });
 
 test('captureViewport fails with a redacted error without a second render when SnapDOM rejects', async () => {
@@ -2007,12 +1991,8 @@ test('captureViewport retries once on the same SnapDOM result when the first ras
   assert.equal(second.encodeCalls, 1);
   assert.equal(result.canvas, second);
   assert.equal(result.dataUrl, 'data:image/png;base64,QUJD');
-  assert.equal(result.limitations.length, 1);
-  assert.equal(result.limitations[0].detail, '首次栅格化为空，已重试');
-  assert.equal(result.limitations[0].count, 1);
-  const text = K.describeLimitations(result.limitations);
-  assert.ok(text.includes('首次栅格化为空，已重试'));
-  assert.ok(text.startsWith('页面渲染截图与系统截屏可能不同：'));
+  assert.equal('limitations' in result, false);
+  assert.equal(JSON.stringify(result).includes('首次栅格化为空'), false);
 });
 
 test('captureViewport fails with a clear error when both raster attempts are blank', async () => {
@@ -2057,7 +2037,7 @@ test('captureViewport accepts a blank canvas when the page has no visible conten
   assert.equal(state.calls, 0);
   assert.equal(blank.encodeCalls, 1);
   assert.equal(result.canvas, blank);
-  assert.deepEqual(result.limitations, []);
+  assert.equal('limitations' in result, false);
 });
 
 test('captureViewport does not treat security-blocked pixel reads as blank', async () => {
@@ -2089,7 +2069,7 @@ test('captureViewport does not treat security-blocked pixel reads as blank', asy
   assert.equal(state.calls, 0);
   assert.equal(blocked.encodeCalls, 1);
   assert.equal(result.canvas, blocked);
-  assert.deepEqual(result.limitations, []);
+  assert.equal('limitations' in result, false);
 });
 
 test('captureViewport reports an invalid retry canvas without encoding', async () => {
@@ -2113,30 +2093,6 @@ test('captureViewport reports an invalid retry canvas without encoding', async (
   assert.equal(fake.toCanvasCalls, 2);
   assert.equal(first.encodeCalls, 0);
   assert.equal(empty.encodeCalls, 0);
-});
-
-test('mapSnapdomWarnings shows safe unknown codes but hides sensitive ones', () => {
-  const shown = K.mapSnapdomWarnings([{ code: 'weird-code', message: 'https://secret.example/token=sk-secret-123456' }]);
-  assert.equal(shown.length, 1);
-  assert.equal(shown[0].type, 'weird-code');
-  assert.ok(shown[0].detail.includes('weird-code'));
-  assert.ok(shown[0].detail.startsWith('部分页面效果未能完全还原'));
-  const shownJson = JSON.stringify(shown);
-  for (const bad of ['http', 'secret', 'token', 'sk-']) assert.equal(shownJson.includes(bad), false);
-
-  const sensitive = K.mapSnapdomWarnings([{ code: 'sk-secret-123456', message: 'x' }]);
-  assert.equal(sensitive.length, 1);
-  assert.equal(sensitive[0].type, 'render-warning');
-  assert.equal(sensitive[0].detail, '部分页面效果未能完全还原');
-  assert.equal(JSON.stringify(sensitive).includes('sk-secret-123456'), false);
-
-  const urlCode = K.mapSnapdomWarnings([{ code: 'https://secret.example/x', message: 'x' }]);
-  assert.equal(urlCode[0].type, 'render-warning');
-  assert.equal(JSON.stringify(urlCode).includes('secret'), false);
-
-  const known = K.mapSnapdomWarnings([{ code: 'image-fallback' }]);
-  assert.equal(known[0].type, 'image-fallback');
-  assert.equal(known[0].detail.includes('image-fallback'), false);
 });
 
 /* ================= 0.6.0: capture target, clip intersection and image import ================= */
@@ -3124,4 +3080,128 @@ test('flicker fixes: no hidden-root capture, pre-decoded backdrop and no black o
   assert.match(formSrc, /dd\.addOption\('fast'/);
   assert.match(formSrc, /dd\.addOption\('original'/);
   assert.match(formSrc, /normalizeCaptureQuality/);
+});
+
+
+/* ================= 0.7.1: no render-vs-system warning UI, real errors kept ================= */
+
+function readProjectFile(...parts) {
+  return fs.readFileSync(path.join(__dirname, '..', ...parts), 'utf8');
+}
+
+function methodBody(src, signature) {
+  const start = src.indexOf(signature);
+  assert.ok(start >= 0, `missing ${signature}`);
+  const end = src.indexOf('\n  }', start);
+  assert.ok(end > start, `unterminated ${signature}`);
+  return src.slice(start, end);
+}
+
+test('0.7.1: panel no longer creates or renders a warning bar, error box stays intact', () => {
+  const src = readProjectFile('src', 'panel.mjs');
+  assert.equal(/saia-warning|warningEl|warningTextEl|plugin\.warning|setWarning/.test(src), false);
+  assert.match(src, /createEl\(doc, 'div', 'saia-error', \{ role: 'alert' \}\)/);
+  assert.match(src, /this\.errorTextEl = createEl\(doc, 'span', 'saia-error-text'\)/);
+  assert.match(src, /this\.retryBtn = createEl\(doc, 'button', 'saia-retry-btn'/);
+  assert.match(src, /this\.panelEl\.appendChild\(this\.attachEl\);\n    this\.panelEl\.appendChild\(this\.errorEl\);/);
+  const body = methodBody(src, '  renderStatus() {');
+  assert.match(body, /const err = this\.plugin\.error;/);
+  assert.match(body, /this\.errorEl\.hidden = !text;/);
+  assert.match(body, /this\.errorTextEl\.textContent = text;/);
+  assert.match(body, /this\.retryBtn\.hidden = !\(text && retry\);/);
+  assert.equal(/warning/i.test(body), false);
+});
+
+test('0.7.1: plugin drops warning state and warning Notices while keeping real error Notices', () => {
+  const src = readProjectFile('src', 'plugin.mjs');
+  assert.equal(
+    /describeLimitations|result\.limitations|details\.limitations|this\.warning|Notice\(this\.warning|limitations:/.test(src),
+    false,
+  );
+  assert.equal(src.includes('warning'), false);
+
+  const errorBody = methodBody(src, '  _handleCaptureError(err) {');
+  assert.match(errorBody, /this\.error = \{ text, retry: false \};/);
+  assert.match(errorBody, /new Notice\(text, 6000\);/);
+  assert.match(errorBody, /if \(this\.panel && this\.panel\.isOpen\) this\.panel\.render\(\);/);
+
+  const importBody = methodBody(src, '  async importImageFromFile(file) {');
+  assert.match(importBody, /导入失败/);
+  assert.match(importBody, /this\.error = \{ text, retry: false \};/);
+  assert.match(importBody, /new Notice\(text, 6000\);/);
+
+  const finishBody = methodBody(src, '  finishSelectionCapture(info) {');
+  assert.match(finishBody, /new Notice\('截图失败：无法导出所选区域'\);/);
+  const finishRest = finishBody.replace("new Notice('截图失败：无法导出所选区域');", '');
+  assert.equal(/Notice|warning|limitations/.test(finishRest), false);
+
+  const fullscreenBody = methodBody(src, '  async captureFullscreenAndAttach() {');
+  assert.match(fullscreenBody, /new Notice\('请等待当前回复完成'\);/);
+  assert.match(fullscreenBody, /new Notice\('正在截图中，请稍候'\);/);
+  assert.match(fullscreenBody, /this\.openPanel\(\);/);
+  const fullscreenRest = fullscreenBody
+    .replace("new Notice('请等待当前回复完成');", '')
+    .replace("new Notice('正在截图中，请稍候');", '');
+  assert.equal(/Notice|warning|limitations/.test(fullscreenRest), false);
+
+  const sendBody = methodBody(src, '  async sendCurrentDraft() {');
+  assert.match(sendBody, /this\.error = \{ text: failedText, retry: true \};/);
+  assert.match(sendBody, /new Notice\(failedText, 8000\);/);
+  assert.match(src, /new Notice\('请等待当前回复完成'\)/);
+  assert.match(src, /new Notice\('正在截图中，请稍候'\)/);
+});
+
+test('0.7.1: selection overlay hint and result no longer mention render-vs-system differences', () => {
+  const src = readProjectFile('src', 'selection.mjs');
+  assert.equal(src.includes('系统截屏'), false);
+  assert.equal(src.includes('页面渲染截图'), false);
+  assert.equal(src.includes('limitations'), false);
+  assert.match(src, /text: '拖动框选区域，调整边角后点「截取」。'/);
+  const confirmBody = methodBody(src, '  confirm() {');
+  assert.equal(/limitations/.test(confirmBody), false);
+  assert.match(confirmBody, /new Notice\('裁剪截图失败，请重试'\);/);
+});
+
+test('0.7.1: styles drop warning bar rules and keep the high-contrast error box visible', () => {
+  const css = readProjectFile('styles.css');
+  assert.equal(/\.saia-warning|saia-warning-text|--background-modifier-warning/.test(css), false);
+  const errorBlock = /\.saia-error\s*\{([^}]*)\}/.exec(css);
+  assert.ok(errorBlock);
+  assert.match(errorBlock[1], /display:\s*flex;/);
+  assert.equal(/display:\s*none/.test(errorBlock[1]), false);
+  assert.match(errorBlock[1], /background:\s*#fdecea;/);
+  assert.match(errorBlock[1], /color:\s*#7a1c1c;/);
+  assert.ok(/\.theme-dark \.saia-error\s*\{/.test(css));
+  assert.match(css, /--text-warning/);
+});
+
+test('0.7.1: version bump is consistent across manifest, package, lock and versions.json', () => {
+  const manifest = JSON.parse(readProjectFile('manifest.json'));
+  const pkg = JSON.parse(readProjectFile('package.json'));
+  const lock = JSON.parse(readProjectFile('package-lock.json'));
+  const versions = JSON.parse(readProjectFile('versions.json'));
+  assert.equal(manifest.version, '0.7.1');
+  assert.equal(pkg.version, '0.7.1');
+  assert.equal(lock.version, '0.7.1');
+  assert.equal(lock.packages[''].version, '0.7.1');
+  assert.equal(manifest.minAppVersion, '1.11.4');
+  for (const v of ['0.1.0', '0.2.0', '0.3.0', '0.4.0', '0.5.0', '0.5.1', '0.6.0', '0.7.0', '0.7.1']) {
+    assert.equal(versions[v], '1.11.4', `versions.json missing ${v}`);
+  }
+});
+
+test('0.7.1: README and CHANGELOG document warning removal and resolution facts', () => {
+  const readme = readProjectFile('README.md');
+  const changelog = readProjectFile('CHANGELOG.md');
+  assert.match(changelog, /^# Changelog\n\n## 0\.7\.1\n/);
+  assert.equal(readme.includes('页面渲染截图与系统截屏可能不同'), false);
+  assert.equal(readme.includes('首次栅格化为空，已重试'), false);
+  assert.equal(readme.includes('转换为简短的中文提示'), false);
+  assert.match(readme, /2732×2048/);
+  assert.match(readme, /api-docs\.deepseek\.com\/guides\/vision\//);
+  assert.match(readme, /1300×1300/);
+  assert.match(readme, /1024 tokens/);
+  assert.match(readme, /reconcile-risk/);
+  assert.match(changelog, /2732×2048/);
+  assert.match(changelog, /api-docs\.deepseek\.com\/guides\/vision\//);
 });

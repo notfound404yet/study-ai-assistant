@@ -10,24 +10,7 @@ const ERROR_DETAIL_MAX = 200;
 export const CAPTURE_RENDERER = 'snapdom';
 export const CAPTURE_IGNORE_SELECTOR = '[data-saia-root]';
 
-const WARNING_DETAILS = {
-  'image-fallback': '页面中的部分图片无法直接读取，已用占位图代替',
-  'raster-clamp': '页面中的部分位图受尺寸限制，已缩小还原',
-  'canvas-clamp': '页面中的部分画布受尺寸限制，已缩小还原',
-  'canvas-tainted': '页面中的部分画布受跨域限制，内容未能还原',
-  'backdrop-filter-failed': '页面中的部分背景模糊效果未能还原',
-  'iframe-failed': '页面中的部分嵌入框架无法读取，已用占位内容代替',
-  'iframe-cross-origin': '页面中的部分跨域嵌入框架无法读取，已用占位内容代替',
-  'embed-fallback': '页面中的部分嵌入内容未能还原',
-  'svg-defs-failed': '页面中的部分 SVG 定义未能还原',
-  'pseudo-failed': '页面中的部分伪元素样式未能还原',
-  'safari-png-fallback': '当前浏览器导出的图片格式有所不同',
-  'shrink-failed': '页面尺寸压缩未能完成',
-};
-const DEFAULT_WARNING_DETAIL = '部分页面效果未能完全还原';
-const WARNING_CODE_RE = /^[A-Za-z0-9_-]{1,40}$/;
 const BLANK_CAPTURE_MESSAGE = '截图失败：截图引擎返回空白图像，请重试';
-const BLANK_RETRY_LIMITATION = { type: 'raster-blank-retry', detail: '首次栅格化为空，已重试', count: 1 };
 const BLANK_RETRY_FRAME_TIMEOUT_MS = 500;
 const BLANK_RETRY_DELAY_MS = 32;
 const BLANK_SAMPLE_GRID = 24;
@@ -60,27 +43,6 @@ export function sanitizeCaptureError(error) {
   if (text.length > ERROR_DETAIL_MAX) text = `${text.slice(0, ERROR_DETAIL_MAX)}…`;
   if (!text) return '截图失败：未知错误';
   return text.startsWith('截图失败') ? text : `截图失败：${text}`;
-}
-
-export function mapSnapdomWarnings(warnings) {
-  const list = Array.isArray(warnings) ? warnings : [];
-  const counts = new Map();
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const raw = typeof item.code === 'string' ? item.code : '';
-    const safe = WARNING_CODE_RE.test(raw) && redactText(raw) === raw ? raw : '';
-    const code = safe || 'render-warning';
-    counts.set(code, (counts.get(code) || 0) + 1);
-  }
-  const out = [];
-  for (const [type, count] of counts) {
-    let detail = WARNING_DETAILS[type];
-    if (!detail) {
-      detail = type === 'render-warning' ? DEFAULT_WARNING_DETAIL : `${DEFAULT_WARNING_DETAIL}（${type}）`;
-    }
-    out.push({ type, detail, count });
-  }
-  return out;
 }
 
 function resolveBackgroundColor(win, doc) {
@@ -415,16 +377,6 @@ export function canvasToPngDataUrl(canvas) {
   return canvas.toDataURL('image/png');
 }
 
-export function describeLimitations(limitations) {
-  const list = Array.isArray(limitations) ? limitations.filter((l) => l && typeof l.detail === 'string' && l.detail) : [];
-  if (list.length === 0) return '';
-  const parts = list.map((l) => {
-    const count = Math.round(finite(l.count, 1));
-    return count > 1 ? `${l.detail}（${count} 处）` : l.detail;
-  });
-  return `页面渲染截图与系统截屏可能不同：${parts.join('；')}。`;
-}
-
 async function runCaptureStep(fn) {
   let pending;
   try {
@@ -492,15 +444,12 @@ export async function captureViewport({ win, doc, viewRect, ignoreRoot, snapdomI
   let canvas = await runCaptureStep(() => result.toCanvas());
   if (!isValidCaptureCanvas(canvas)) throw new Error('截图失败：未生成有效的图像');
 
-  const warnings = mapSnapdomWarnings(result.warnings);
-  let limitations = warnings;
   if (hasVisibleCaptureContent(doc) && isLikelyBlankCanvas(canvas)) {
     await waitForBlankRetryFrames(win);
     const retry = await runCaptureStep(() => result.toCanvas());
     if (!isValidCaptureCanvas(retry)) throw new Error('截图失败：未生成有效的图像');
     if (isLikelyBlankCanvas(retry)) throw new Error(BLANK_CAPTURE_MESSAGE);
     canvas = retry;
-    limitations = [{ ...BLANK_RETRY_LIMITATION }, ...warnings];
   }
 
   let dataUrl = '';
@@ -515,7 +464,6 @@ export async function captureViewport({ win, doc, viewRect, ignoreRoot, snapdomI
     canvas,
     dataUrl,
     renderer: CAPTURE_RENDERER,
-    limitations,
     scale,
     quality: effectiveQuality,
     viewRect: { left: viewLeft, top: viewTop, width: viewWidth, height: viewHeight },

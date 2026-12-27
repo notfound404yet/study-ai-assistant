@@ -23,7 +23,6 @@ export class SelectionOverlay {
     this.captureCanvas = opts.captureCanvas || null;
     this.dataUrl = typeof opts.dataUrl === 'string' ? opts.dataUrl : '';
     this.backdropImage = opts.backdropImage && opts.backdropImage.nodeType === 1 ? opts.backdropImage : null;
-    this.limitations = Array.isArray(opts.limitations) ? opts.limitations : [];
     const vr = opts.viewRect || {};
     this.viewRect = {
       left: Number.isFinite(vr.left) ? vr.left : 0,
@@ -77,7 +76,7 @@ export class SelectionOverlay {
 
     this.toolbarEl = createEl(doc, 'div', 'saia-sel-toolbar');
     this.toolbarEl.appendChild(createEl(doc, 'div', 'saia-sel-hint', {
-      text: '拖动框选区域，调整边角后点「截取」。页面渲染截图，与系统截屏可能不同。',
+      text: '拖动框选区域，调整边角后点「截取」。',
     }));
     const actions = createEl(doc, 'div', 'saia-sel-actions');
     this.cancelBtn = createEl(doc, 'button', 'saia-sel-btn saia-sel-cancel', {
@@ -255,7 +254,6 @@ export class SelectionOverlay {
         dataUrl,
         width: cropped.width,
         height: cropped.height,
-        limitations: this.limitations,
       });
     } catch {
       this.plugin.cancelSelection();
