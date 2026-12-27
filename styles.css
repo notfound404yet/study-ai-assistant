@@ -88,6 +88,13 @@
   border-radius: 12px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
   overflow: hidden;
+  touch-action: pan-y;
+}
+
+.saia-panel.is-swiping {
+  transition: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .saia-panel-header {
@@ -153,7 +160,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -300,43 +307,69 @@
   color: var(--text-normal);
   font-size: 12px;
   line-height: 1.5;
-  border-top: 1px solid var(--background-modifier-border);
+  border-bottom: 1px solid var(--background-modifier-border);
 }
 
 .saia-warning-text {
   word-break: break-word;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .saia-error {
   flex: 0 0 auto;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
-  padding: 6px 12px;
-  background: var(--background-modifier-error, rgba(255, 0, 0, 0.12));
-  color: var(--text-error, var(--text-normal));
-  font-size: 12px;
+  padding: 8px 12px;
+  max-height: 32vh;
+  overflow-y: auto;
+  background: #fdecea;
+  color: #7a1c1c;
+  font-size: 13px;
   line-height: 1.5;
-  border-top: 1px solid var(--background-modifier-border);
+  border-bottom: 1px solid #e3a9a3;
+  border-left: 3px solid #c0392b;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.theme-dark .saia-error {
+  background: #3a1c1c;
+  color: #ffd9d4;
+  border-bottom-color: #6d2c2c;
+  border-left-color: #e06c60;
 }
 
 .saia-error-text {
   flex: 1 1 auto;
   min-width: 0;
+  padding-top: 5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .saia-retry-btn {
   flex: 0 0 auto;
+  align-self: flex-start;
   min-height: 32px;
-  padding: 0 10px;
+  padding: 0 12px;
   font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
   border-radius: 6px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
-  color: var(--text-normal);
+  border: 1px solid #c98b86;
+  background: #ffffff;
+  color: #7a1c1c;
   box-shadow: none;
   cursor: pointer;
+}
+
+.theme-dark .saia-retry-btn {
+  border-color: #8a3b3b;
+  background: #5a2424;
+  color: #ffe4e0;
 }
 
 /* Attachment strip */
@@ -348,7 +381,7 @@
   gap: 8px;
   padding: 8px 12px;
   background: var(--background-secondary);
-  border-top: 1px solid var(--background-modifier-border);
+  border-bottom: 1px solid var(--background-modifier-border);
 }
 
 .saia-attach-thumb {
@@ -398,9 +431,10 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 10px;
   background: var(--background-primary);
-  border-top: 1px solid var(--background-modifier-border);
+  border-top: none;
+  border-bottom: 1px solid var(--background-modifier-border);
 }
 
 .saia-input {
@@ -866,4 +900,27 @@
 
 .saia-advanced-provider.is-custom {
   color: var(--text-warning, #b26b00);
+}
+
+/* Swipe-to-collapse grip */
+
+.saia-swipe-grip {
+  position: absolute;
+  top: 50%;
+  width: 3px;
+  height: 40px;
+  margin-top: -20px;
+  border-radius: 2px;
+  background: var(--background-modifier-border-hover, var(--background-modifier-border, rgba(128, 128, 128, 0.45)));
+  opacity: 0.45;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.saia-panel.is-side-right .saia-swipe-grip {
+  left: 4px;
+}
+
+.saia-panel.is-side-left .saia-swipe-grip {
+  right: 4px;
 }

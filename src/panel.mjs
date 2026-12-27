@@ -1,6 +1,17 @@
 import { MarkdownRenderer, Platform, setIcon } from 'obsidian';
 import { MAX_INPUT_CHARS, canSend, sanitizeModelMarkdown } from './chat.mjs';
 import { copyText, createEl } from './dom.mjs';
+import {
+  SWIPE_ZONE_WIDTH,
+  clampSwipeShift,
+  hasOutwardIntent,
+  isCollapseSwipe,
+  isInSwipeZone,
+  isVerticalIntent,
+  normalizeSide,
+} from './swipe.mjs';
+
+const SWIPE_INTERACTIVE_SELECTOR = 'textarea, input, select, button, a, label, [contenteditable=""], [contenteditable="true"], [role="button"]';
 
 function setButtonIcon(btn, iconId, fallbackText, cls) {
   let ok = false;
@@ -29,6 +40,8 @@ export class ChatPanel {
     this.listeners = [];
     this.timers = new Set();
     this.mdSeq = 0;
+    this.swipe = null;
+    this.headerEl = null;
 
     this.build();
     this.render();
@@ -83,20 +96,18 @@ export class ChatPanel {
     actions.appendChild(this.settingsBtn);
     actions.appendChild(this.minimizeBtn);
     header.appendChild(actions);
-    this.panelEl.appendChild(header);
+    this.headerEl = header;
 
     this.messagesEl = createEl(doc, 'div', 'saia-messages', { role: 'log', 'aria-live': 'polite' });
     this.emptyEl = createEl(doc, 'div', 'saia-empty', {
       text: '有什么可以帮你？可以输入问题，或截取当前页面一起提问。',
     });
     this.messagesEl.appendChild(this.emptyEl);
-    this.panelEl.appendChild(this.messagesEl);
 
     this.warningEl = createEl(doc, 'div', 'saia-warning', { role: 'status' });
     this.warningEl.hidden = true;
     this.warningTextEl = createEl(doc, 'span', 'saia-warning-text');
     this.warningEl.appendChild(this.warningTextEl);
-    this.panelEl.appendChild(this.warningEl);
 
     this.errorEl = createEl(doc, 'div', 'saia-error', { role: 'alert' });
     this.errorEl.hidden = true;
@@ -110,7 +121,6 @@ export class ChatPanel {
     this.retryBtn.hidden = true;
     this.errorEl.appendChild(this.errorTextEl);
     this.errorEl.appendChild(this.retryBtn);
-    this.panelEl.appendChild(this.errorEl);
 
     this.attachEl = createEl(doc, 'div', 'saia-attach');
     this.attachEl.hidden = true;
@@ -127,7 +137,6 @@ export class ChatPanel {
     this.attachEl.appendChild(this.attachThumb);
     this.attachEl.appendChild(this.attachInfoEl);
     this.attachEl.appendChild(this.attachRemoveBtn);
-    this.panelEl.appendChild(this.attachEl);
 
     const composer = createEl(doc, 'div', 'saia-composer');
     this.inputEl = createEl(doc, 'textarea', 'saia-input', {
@@ -186,7 +195,16 @@ export class ChatPanel {
     composer.appendChild(this.inputEl);
     composer.appendChild(this.inputHintEl);
     composer.appendChild(bar);
+
+    this.panelEl.appendChild(this.headerEl);
     this.panelEl.appendChild(composer);
+    this.panelEl.appendChild(this.attachEl);
+    this.panelEl.appendChild(this.warningEl);
+    this.panelEl.appendChild(this.errorEl);
+    this.panelEl.appendChild(this.messagesEl);
+
+    this.swipeGripEl = createEl(doc, 'div', 'saia-swipe-grip', { 'aria-hidden': 'true' });
+    this.panelEl.appendChild(this.swipeGripEl);
 
     this.rootEl.appendChild(this.panelEl);
 
@@ -212,6 +230,110 @@ export class ChatPanel {
       this.syncControls();
     });
     this.listen(this.inputEl, 'keydown', (e) => this.handleInputKeyDown(e));
+
+    this.listen(this.panelEl, 'pointerdown', (e) => this.handleSwipeStart(e));
+    this.listen(this.win, 'pointermove', (e) => this.handleSwipeMove(e), { passive: false });
+    this.listen(this.win, 'pointerup', (e) => this.handleSwipeEnd(e, false));
+    this.listen(this.win, 'pointercancel', (e) => this.handleSwipeEnd(e, true));
+  }
+
+  getPanelSide() {
+    const plugin = this.plugin;
+    const side = plugin
+      ? plugin.panelSide || (plugin.settings && plugin.settings.orb && plugin.settings.orb.side)
+      : null;
+    return normalizeSide(side);
+  }
+
+  syncSideClass(side) {
+    if (!this.panelEl) return;
+    const resolved = normalizeSide(side || this.getPanelSide());
+    this.panelEl.classList.toggle('is-side-left', resolved === 'left');
+    this.panelEl.classList.toggle('is-side-right', resolved === 'right');
+  }
+
+  handleSwipeStart(e) {
+    if (this.destroyed || !this.isOpen || this.swipe || !e) return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target;
+    if (target && typeof target.closest === 'function' && target.closest(SWIPE_INTERACTIVE_SELECTOR)) return;
+    const rect = this.panelEl.getBoundingClientRect();
+    if (!(rect.width > 0)) return;
+    const localX = e.clientX - rect.left;
+    const localY = e.clientY - rect.top;
+    if (this.headerEl) {
+      const headerBottom = this.headerEl.getBoundingClientRect().bottom - rect.top;
+      if (localY < headerBottom) return;
+    }
+    if (localY > rect.height) return;
+    const side = this.getPanelSide();
+    if (!isInSwipeZone(side, localX, rect.width, SWIPE_ZONE_WIDTH)) return;
+    this.swipe = {
+      id: e.pointerId,
+      side,
+      startX: e.clientX,
+      startY: e.clientY,
+      dx: 0,
+      dy: 0,
+      captured: false,
+    };
+  }
+
+  handleSwipeMove(e) {
+    const s = this.swipe;
+    if (!s || !e || e.pointerId !== s.id) return;
+    const dx = e.clientX - s.startX;
+    const dy = e.clientY - s.startY;
+    s.dx = dx;
+    s.dy = dy;
+    if (!s.captured) {
+      if (isVerticalIntent(dx, dy)) {
+        this.cancelSwipe();
+        return;
+      }
+      if (!hasOutwardIntent(s.side, dx, dy)) return;
+      s.captured = true;
+      try {
+        this.panelEl.setPointerCapture(e.pointerId);
+      } catch {
+        // pointer capture is best-effort
+      }
+      this.panelEl.classList.add('is-swiping');
+    }
+    if (e.cancelable) e.preventDefault();
+    const shift = clampSwipeShift(s.side, dx);
+    this.panelEl.style.transform = shift ? `translateX(${shift}px)` : '';
+  }
+
+  handleSwipeEnd(e, cancelled) {
+    const s = this.swipe;
+    if (!s || !e || e.pointerId !== s.id) return;
+    const dx = Number.isFinite(e.clientX) ? e.clientX - s.startX : s.dx;
+    const dy = Number.isFinite(e.clientY) ? e.clientY - s.startY : s.dy;
+    s.dx = dx;
+    s.dy = dy;
+    const shouldClose = !cancelled && isCollapseSwipe(s.side, dx, dy);
+    this.cancelSwipe();
+    if (!shouldClose || this.destroyed) return;
+    if (this.plugin && typeof this.plugin.closePanel === 'function') this.plugin.closePanel();
+  }
+
+  cancelSwipe() {
+    const s = this.swipe;
+    this.swipe = null;
+    if (!this.panelEl) return;
+    if (s && s.captured) {
+      try {
+        if (typeof this.panelEl.hasPointerCapture === 'function' && this.panelEl.hasPointerCapture(s.id)) {
+          this.panelEl.releasePointerCapture(s.id);
+        }
+      } catch {
+        // pointer capture release is best-effort
+      }
+    }
+    this.panelEl.classList.remove('is-swiping');
+    this.panelEl.style.transform = '';
   }
 
   handleInputKeyDown(e) {
@@ -240,6 +362,8 @@ export class ChatPanel {
   open() {
     if (this.destroyed) return;
     this.isOpen = true;
+    this.cancelSwipe();
+    this.syncSideClass();
     this.panelEl.hidden = false;
     this.render();
     this.scrollToBottom();
@@ -248,11 +372,13 @@ export class ChatPanel {
   close() {
     if (this.destroyed) return;
     this.isOpen = false;
+    this.cancelSwipe();
     this.panelEl.hidden = true;
   }
 
   applyLayout(rect) {
     if (this.destroyed || !this.panelEl || !rect) return;
+    this.syncSideClass(rect.side);
     const left = Number.isFinite(rect.left) ? rect.left : 0;
     const top = Number.isFinite(rect.top) ? rect.top : 0;
     const width = Number.isFinite(rect.width) ? rect.width : 0;
@@ -490,6 +616,7 @@ export class ChatPanel {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.swipe = null;
     for (const id of this.timers) clearTimeout(id);
     this.timers.clear();
     for (const [target, type, handler, options] of this.listeners) {

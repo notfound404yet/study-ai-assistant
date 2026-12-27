@@ -221,6 +221,7 @@ export function describeHttpError(status, bodyText, secrets = []) {
   let base = `\u8bf7\u6c42\u5931\u8d25\uff08HTTP ${code}\uff09`;
   if (code === 400) base = '\u8bf7\u6c42\u53c2\u6570\u6709\u8bef\uff08HTTP 400\uff09';
   else if (code === 401) base = 'API Key \u65e0\u6548\u6216\u5df2\u8fc7\u671f\uff08HTTP 401\uff09\uff0c\u8bf7\u5728\u8bbe\u7f6e\u4e2d\u68c0\u67e5 API Key';
+  else if (code === 402) base = '\u8d26\u6237\u4f59\u989d\u4e0d\u8db3\uff08HTTP 402\uff09\uff0c\u8bf7\u5230\u670d\u52a1\u5546\u63a7\u5236\u53f0\u5145\u503c\u540e\u91cd\u8bd5';
   else if (code === 403) base = '\u6ca1\u6709\u8bbf\u95ee\u6743\u9650\uff08HTTP 403\uff09\uff0c\u8bf7\u68c0\u67e5 API Key \u6743\u9650\u6216\u6a21\u578b\u662f\u5426\u53ef\u7528';
   else if (code === 404) base = '\u63a5\u53e3\u6216\u6a21\u578b\u4e0d\u5b58\u5728\uff08HTTP 404\uff09\uff0c\u8bf7\u68c0\u67e5 Base URL \u548c\u6a21\u578b ID';
   else if (code === 408 || code === 504) base = `\u8bf7\u6c42\u8d85\u65f6\uff08HTTP ${code}\uff09\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5`;

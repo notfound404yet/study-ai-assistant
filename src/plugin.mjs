@@ -698,8 +698,14 @@ export default class StudyAiAssistantPlugin extends Plugin {
     } catch (err) {
       if (this._destroyed) return;
       console.warn(`${LOG_PREFIX}请求失败：${sanitizeErrorForLog(err, secrets)}`);
-      this.error = { text: this._friendlyRequestError(err), retry: true };
+      const failedText = this._friendlyRequestError(err);
+      this.error = { text: failedText, retry: true };
       if (panel) panel.render();
+      try {
+        new Notice(failedText, 8000);
+      } catch {
+        // notice is a secondary channel; the inline error remains visible
+      }
     } finally {
       this.sending = false;
       if (!this._destroyed && panel) panel.updateSending(false);
@@ -726,7 +732,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
 
   _friendlyRequestError(err) {
     const raw = this._errorMessage(err);
-    if (/^(请求超时|请求失败|请|API Key|没有访问权限|接口或模型|服务商|内容过长|缺少模型)/.test(raw)) return raw;
+    if (/^(请求超时|请求失败|请|API Key|没有访问权限|接口或模型|服务商|内容过长|缺少模型|账户余额不足)/.test(raw)) return raw;
     if (/net::|ERR_|Failed to fetch|NetworkError|Load failed|network/i.test(raw)) {
       return '网络请求失败，请检查网络连接、Base URL 是否正确，或该服务是否允许跨域访问';
     }

@@ -7,12 +7,14 @@ let G;
 let C;
 let A;
 let P;
+let S;
 
 before(async () => {
   G = await import('../src/geometry.mjs');
   C = await import('../src/config.mjs');
   A = await import('../src/chat.mjs');
   P = await import('../src/providers.mjs');
+  S = await import('../src/swipe.mjs');
 });
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected ${a} ≈ ${b}`);
@@ -1034,4 +1036,109 @@ test('provider settings never serialize secrets', () => {
   for (const leak of ['sk-kimi-secret', 'Bearer', 'authorization', 'apiKey', 'token', 'secret', 'plain-key']) {
     assert.equal(json.includes(leak), false, `leaked ${leak}`);
   }
+});
+
+test('swipe zone sits on the inner edge of the panel and matches constants', () => {
+  assert.equal(S.SWIPE_ZONE_WIDTH, 34);
+  assert.equal(S.SWIPE_MIN_DISTANCE, 64);
+  assert.equal(S.SWIPE_HORIZONTAL_RATIO, 1.5);
+  assert.equal(S.getSwipeZoneSide('right'), 'left');
+  assert.equal(S.getSwipeZoneSide('left'), 'right');
+  assert.equal(S.getSwipeZoneSide('unknown'), 'left');
+  assert.equal(S.normalizeSide('left'), 'left');
+  assert.equal(S.normalizeSide('top'), 'right');
+  assert.equal(S.isInSwipeZone('right', 0, 320), true);
+  assert.equal(S.isInSwipeZone('right', 20, 320), true);
+  assert.equal(S.isInSwipeZone('right', 34, 320), true);
+  assert.equal(S.isInSwipeZone('right', 35, 320), false);
+  assert.equal(S.isInSwipeZone('right', 200, 320), false);
+  assert.equal(S.isInSwipeZone('right', -1, 320), false);
+  assert.equal(S.isInSwipeZone('left', 319, 320), true);
+  assert.equal(S.isInSwipeZone('left', 300, 320), true);
+  assert.equal(S.isInSwipeZone('left', 286, 320), true);
+  assert.equal(S.isInSwipeZone('left', 285, 320), false);
+  assert.equal(S.isInSwipeZone('left', 20, 320), false);
+  assert.equal(S.isInSwipeZone('left', 321, 320), false);
+  assert.equal(S.isInSwipeZone('right', 10, 0), false);
+  assert.equal(S.isInSwipeZone('right', 10, NaN), false);
+  assert.equal(S.isInSwipeZone('right', NaN, 320), false);
+  assert.equal(S.isInSwipeZone('right', 10, 20), true);
+  assert.equal(S.isInSwipeZone('left', 5, 20), true);
+});
+
+test('collapse swipe direction points outward for each panel side', () => {
+  assert.equal(S.getCollapseSwipeDirection('right'), 1);
+  assert.equal(S.getCollapseSwipeDirection('left'), -1);
+  assert.equal(S.getCollapseSwipeDirection(null), 1);
+});
+
+test('isCollapseSwipe accepts long outward horizontal swipes only', () => {
+  const ok = (side, dx, dy) => S.isCollapseSwipe(side, dx, dy);
+  assert.equal(ok('right', 80, 0), true);
+  assert.equal(ok('right', 64, 0), true);
+  assert.equal(ok('right', 63, 0), false);
+  assert.equal(ok('right', -80, 0), false);
+  assert.equal(ok('right', 0, 80), false);
+  assert.equal(ok('right', 0, -80), false);
+  assert.equal(ok('right', 70, 60), false);
+  assert.equal(ok('right', 64, 50), false);
+  assert.equal(ok('right', 64, 42), true);
+  assert.equal(ok('right', 100, -40), true);
+  assert.equal(ok('left', -80, 0), true);
+  assert.equal(ok('left', -64, 0), true);
+  assert.equal(ok('left', -63, 0), false);
+  assert.equal(ok('left', 80, 0), false);
+  assert.equal(ok('left', -70, -60), false);
+  assert.equal(ok('left', -90, -30), true);
+  assert.equal(ok('left', 0, 100), false);
+  assert.equal(ok('left', 100, 0), false);
+  assert.equal(S.isCollapseSwipe('right', NaN, 0), false);
+  assert.equal(S.isCollapseSwipe('right', 80, NaN), false);
+  assert.equal(S.isCollapseSwipe('right', '80', 0), false);
+  assert.equal(S.isCollapseSwipe('right', 80, 0, { minDistance: 100 }), false);
+  assert.equal(S.isCollapseSwipe('right', 100, 0, { minDistance: 100 }), true);
+  assert.equal(S.isCollapseSwipe('right', 80, 30, { ratio: 3 }), false);
+});
+
+test('swipe intent helpers separate vertical scroll from outward horizontal drag', () => {
+  assert.equal(S.isVerticalIntent(0, 20), true);
+  assert.equal(S.isVerticalIntent(10, 20), true);
+  assert.equal(S.isVerticalIntent(20, 30), true);
+  assert.equal(S.isVerticalIntent(0, 5), false);
+  assert.equal(S.isVerticalIntent(40, 20), false);
+  assert.equal(S.isVerticalIntent(NaN, 20), false);
+  assert.equal(S.hasOutwardIntent('right', 15, 0), true);
+  assert.equal(S.hasOutwardIntent('right', 10, 0), false);
+  assert.equal(S.hasOutwardIntent('right', -20, 0), false);
+  assert.equal(S.hasOutwardIntent('right', 15, 20), false);
+  assert.equal(S.hasOutwardIntent('left', -15, 0), true);
+  assert.equal(S.hasOutwardIntent('left', 15, 0), false);
+  assert.equal(S.hasOutwardIntent('left', -15, 20), false);
+  assert.equal(S.hasOutwardIntent('right', 15, 0.5), true);
+  assert.equal(S.clampSwipeShift('right', 200), 96);
+  assert.equal(S.clampSwipeShift('right', 30), 30);
+  assert.equal(S.clampSwipeShift('right', -50), 0);
+  assert.equal(S.clampSwipeShift('left', -30), -30);
+  assert.equal(S.clampSwipeShift('left', -200), -96);
+  assert.equal(S.clampSwipeShift('left', 20), 0);
+});
+
+test('describeHttpError explains HTTP 402 balance exhaustion without leaking keys', () => {
+  const empty = A.describeHttpError(402, '');
+  assert.match(empty, /402/);
+  assert.match(empty, /余额不足/);
+  assert.match(empty, /^账户余额不足/);
+  const secret = 'sk-ds-balance-secret-987654';
+  const body = JSON.stringify({ error: { message: `Insufficient Balance: ${secret}` } });
+  const msg = A.describeHttpError(402, body, [secret]);
+  assert.equal(msg.includes(secret), false);
+  assert.ok(msg.includes('[已隐藏]'));
+  assert.ok(msg.includes('Insufficient Balance'));
+  assert.match(msg, /余额不足/);
+  assert.ok(msg.includes('402'));
+  const raw = A.describeHttpError(402, 'balance exhausted for sk-raw-402-key-001');
+  assert.equal(raw.includes('sk-raw-402-key-001'), false);
+  assert.match(raw, /余额不足/);
+  assert.ok(raw.includes('balance exhausted'));
+  assert.match(A.describeHttpError(402, 'x'.repeat(600)), /余额不足/);
 });
