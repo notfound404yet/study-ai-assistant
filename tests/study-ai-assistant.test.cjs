@@ -1,0 +1,756 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test, before } = require('node:test');
+
+let G;
+let C;
+let A;
+
+before(async () => {
+  G = await import('../src/geometry.mjs');
+  C = await import('../src/config.mjs');
+  A = await import('../src/chat.mjs');
+});
+
+const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected ${a} ≈ ${b}`);
+const view = (w = 1200, h = 800, left = 0, top = 0) => ({ left, top, width: w, height: h });
+
+/* ================= geometry ================= */
+
+test('safe area: no occluders equals the viewport', () => {
+  const safe = G.computeSafeArea(view(1200, 800, 10, 20), []);
+  assert.deepEqual(safe, { left: 10, top: 20, right: 1210, bottom: 820, width: 1200, height: 800 });
+});
+
+test('safe area: left/right drawers shrink the remaining center', () => {
+  const safe = G.computeSafeArea(view(1200, 800), [
+    { side: 'left', edge: 280 },
+    { side: 'right', edge: 980 },
+  ]);
+  assert.equal(safe.left, 280);
+  assert.equal(safe.right, 980);
+  assert.equal(safe.width, 700);
+});
+
+test('safe area: max occluder edge wins per side and non-overlapping edges are clamped', () => {
+  const safe = G.computeSafeArea(view(1200, 800), [
+    { side: 'left', edge: 200 },
+    { side: 'left', edge: 320 },
+    { side: 'left', edge: -50 },
+    { side: 'right', edge: 5000 },
+  ]);
+  assert.equal(safe.left, 320);
+  assert.equal(safe.right, 1200);
+  assert.equal(safe.width, 880);
+});
+
+test('safe area: minWidth is honoured by cutting right then left inset', () => {
+  const safe = G.computeSafeArea(view(1000, 800), [
+    { side: 'left', edge: 400 },
+    { side: 'right', edge: 700 },
+  ], { minWidth: 400 });
+  assert.equal(safe.width, 400);
+  assert.equal(safe.left, 400);
+  assert.equal(safe.right, 800);
+});
+
+test('safe area: minWidth larger than view clamps to view width', () => {
+  const safe = G.computeSafeArea(view(300, 500), [{ side: 'left', edge: 200 }], { minWidth: 600 });
+  assert.equal(safe.left, 0);
+  assert.equal(safe.right, 300);
+  assert.equal(safe.width, 300);
+});
+
+test('orb rect: side and ratio placement', () => {
+  const safe = G.computeSafeArea(view(1200, 800), []);
+  const right = G.computeOrbRect({ side: 'right', ratio: 0.5, safeArea: safe });
+  assert.equal(right.left, 1200 - 8 - 48);
+  close(right.top, 8 + (800 - 16 - 48) * 0.5);
+  assert.equal(right.width, 48);
+  const left = G.computeOrbRect({ side: 'left', ratio: 0, safeArea: safe });
+  assert.equal(left.left, 8);
+  assert.equal(left.top, 8);
+  const bottom = G.computeOrbRect({ side: 'left', ratio: 1, safeArea: safe });
+  assert.equal(bottom.top, 800 - 8 - 48);
+});
+
+test('orb rect: invalid ratio falls back to 0.5 and out-of-range clamps', () => {
+  const safe = G.computeSafeArea(view(1200, 800), []);
+  const bad = G.computeOrbRect({ side: 'right', ratio: NaN, safeArea: safe });
+  close(bad.top, 8 + (800 - 16 - 48) * 0.5);
+  const big = G.computeOrbRect({ side: 'right', ratio: 9, safeArea: safe });
+  assert.equal(big.top, 800 - 8 - 48);
+  const neg = G.computeOrbRect({ side: 'right', ratio: -3, safeArea: safe });
+  assert.equal(neg.top, 8);
+});
+
+test('orb rect: narrow safe area still stays inside it', () => {
+  const safe = { left: 100, top: 0, right: 180, bottom: 60, width: 80, height: 60 };
+  const r = G.computeOrbRect({ side: 'right', ratio: 0.5, safeArea: safe });
+  assert.ok(r.left >= 100 && r.left + r.width <= 180, `left ${r.left}`);
+  assert.ok(r.top >= 0 && r.top + r.height <= 60, `top ${r.top}`);
+});
+
+test('clampOrbTopLeft keeps the orb inside margins', () => {
+  const safe = { left: 100, top: 50, right: 1100, bottom: 850, width: 1000, height: 800 };
+  assert.deepEqual(G.clampOrbTopLeft({ left: -50, top: -50, safeArea: safe }), { left: 108, top: 58 });
+  assert.deepEqual(G.clampOrbTopLeft({ left: 5000, top: 5000, safeArea: safe }), { left: 1100 - 8 - 48, top: 850 - 8 - 48 });
+  assert.deepEqual(G.clampOrbTopLeft({ left: 500, top: 300, safeArea: safe }), { left: 500, top: 300 });
+});
+
+test('snapOrbPosition picks the nearest side and keeps vertical ratio', () => {
+  const safe = G.computeSafeArea(view(1200, 800), []);
+  const fromLeft = G.snapOrbPosition({ left: 300, top: 8 + (800 - 16 - 48) * 0.25, safeArea: safe });
+  assert.equal(fromLeft.side, 'left');
+  close(fromLeft.ratio, 0.25, 1e-4);
+  const fromRight = G.snapOrbPosition({ left: 900, top: 744, safeArea: safe });
+  assert.equal(fromRight.side, 'right');
+  assert.equal(fromRight.ratio, 1);
+  const above = G.snapOrbPosition({ left: 900, top: -20, safeArea: safe });
+  assert.equal(above.ratio, 0);
+});
+
+test('snap then compute round-trips to the same position', () => {
+  const safe = G.computeSafeArea(view(1000, 700), [{ side: 'left', edge: 200 }]);
+  const snapped = G.snapOrbPosition({ left: 101, top: 240.4, safeArea: safe });
+  const rect = G.computeOrbRect({ side: snapped.side, ratio: snapped.ratio, safeArea: safe });
+  assert.equal(rect.left, 200 + 8);
+  close(rect.top, 240.4, 0.02);
+});
+
+test('isTap uses the drag threshold', () => {
+  assert.equal(G.isTap(0, 0), true);
+  assert.equal(G.isTap(3, 4), true);
+  assert.equal(G.isTap(6, 0), true);
+  assert.equal(G.isTap(6.01, 0), false);
+  assert.equal(G.isTap(-10, 0), false);
+  assert.equal(G.isTap(5, 5, 10), true);
+});
+
+test('panel layout: left panel respects the left gutter of the active document', () => {
+  const safe = G.computeSafeArea(view(1200, 800), []);
+  const doc = { left: 320, top: 0, width: 880, height: 800 };
+  const layout = G.computePanelLayout({ side: 'left', safeArea: safe, docRect: doc });
+  assert.equal(layout.side, 'left');
+  assert.equal(layout.left, 8);
+  assert.equal(layout.width, 312);
+  assert.equal(layout.top, 8);
+  assert.equal(layout.height, 784);
+});
+
+test('panel layout: right panel sits opposite the active document gutter', () => {
+  const safe = G.computeSafeArea(view(1200, 800), []);
+  const doc = { left: 200, top: 0, width: 600, height: 800 };
+  const layout = G.computePanelLayout({ side: 'right', safeArea: safe, docRect: doc });
+  assert.equal(layout.side, 'right');
+  assert.equal(layout.width, 392);
+  assert.equal(layout.left, 800);
+});
+
+test('panel layout: clamps gutter width to 280..480 and falls back to 360', () => {
+  const safe = G.computeSafeArea(view(1200, 800), []);
+  const narrow = G.computePanelLayout({ side: 'left', safeArea: safe, docRect: { left: 120, width: 900 } });
+  assert.equal(narrow.width, 280);
+  const wide = G.computePanelLayout({ side: 'left', safeArea: safe, docRect: { left: 800, width: 400 } });
+  assert.equal(wide.width, 480);
+  const none = G.computePanelLayout({ side: 'right', safeArea: safe, docRect: null });
+  assert.equal(none.width, 360);
+  assert.equal(none.left, 1200 - 8 - 360);
+  const zeroDoc = G.computePanelLayout({ side: 'right', safeArea: safe, docRect: { left: 0, width: 0 } });
+  assert.equal(zeroDoc.width, 360);
+});
+
+test('panel layout: safe area from drawers limits max width and keeps panel inside', () => {
+  const safe = G.computeSafeArea(view(1200, 800), [{ side: 'left', edge: 300 }, { side: 'right', edge: 900 }]);
+  assert.equal(safe.width, 600);
+  const doc = { left: 300, width: 600 };
+  const layout = G.computePanelLayout({ side: 'left', safeArea: safe, docRect: doc });
+  assert.equal(layout.width, 280);
+  assert.equal(layout.left, 308);
+  const narrowSafe = { left: 0, top: 10, right: 260, bottom: 810, width: 260, height: 800 };
+  const small = G.computePanelLayout({ side: 'left', safeArea: narrowSafe, docRect: null });
+  assert.equal(small.width, 244);
+  assert.equal(small.left, 8);
+  assert.equal(small.top, 18);
+  assert.equal(small.height, 784);
+});
+
+test('panel layout: right panel with offset visual viewport', () => {
+  const safe = { left: 100, top: 40, right: 700, bottom: 640, width: 600, height: 600 };
+  const layout = G.computePanelLayout({ side: 'right', safeArea: safe, docRect: { left: 100, width: 200 } });
+  assert.equal(layout.width, 392);
+  assert.equal(layout.left, 300);
+  assert.equal(layout.top, 48);
+});
+
+test('rectFromPoints normalises reversed drags', () => {
+  assert.deepEqual(G.rectFromPoints({ x: 300, y: 250 }, { x: 100, y: 50 }), { left: 100, top: 50, width: 200, height: 200 });
+});
+
+test('clampRectToBounds shifts and shrinks rectangles', () => {
+  const bounds = { left: 0, top: 0, width: 500, height: 400 };
+  assert.deepEqual(G.clampRectToBounds({ left: -50, top: -20, width: 100, height: 100 }, bounds), { left: 0, top: 0, width: 100, height: 100 });
+  assert.deepEqual(G.clampRectToBounds({ left: 480, top: 380, width: 100, height: 100 }, bounds), { left: 400, top: 300, width: 100, height: 100 });
+  assert.deepEqual(G.clampRectToBounds({ left: 10, top: 10, width: 900, height: 900 }, bounds), { left: 0, top: 0, width: 500, height: 400 });
+});
+
+test('createDefaultSelection centres about 70% x 60% of the bounds', () => {
+  const sel = G.createDefaultSelection({ left: 10, top: 20, width: 1000, height: 500 });
+  assert.equal(sel.width, 700);
+  assert.equal(sel.height, 300);
+  assert.equal(sel.left, 160);
+  assert.equal(sel.top, 120);
+  const custom = G.createDefaultSelection({ left: 0, top: 0, width: 100, height: 100 }, { widthRatio: 0.5, heightRatio: 0.5 });
+  assert.deepEqual(custom, { left: 25, top: 25, width: 50, height: 50 });
+});
+
+test('moveRect clamps the rect while dragging to the edges', () => {
+  const bounds = { left: 0, top: 0, width: 400, height: 300 };
+  const rect = { left: 50, top: 50, width: 100, height: 80 };
+  assert.deepEqual(G.moveRect(rect, 20, -10, bounds), { left: 70, top: 40, width: 100, height: 80 });
+  assert.deepEqual(G.moveRect(rect, -500, -500, bounds), { left: 0, top: 0, width: 100, height: 80 });
+  assert.deepEqual(G.moveRect(rect, 500, 500, bounds), { left: 300, top: 220, width: 100, height: 80 });
+});
+
+test('resizeRect supports every edge and corner handle', () => {
+  const bounds = { left: 0, top: 0, width: 500, height: 500 };
+  const rect = { left: 100, top: 100, width: 200, height: 200 };
+  assert.deepEqual(G.resizeRect(rect, 'se', 30, 40, bounds), { left: 100, top: 100, width: 230, height: 240 });
+  assert.deepEqual(G.resizeRect(rect, 'nw', -20, -10, bounds), { left: 80, top: 90, width: 220, height: 210 });
+  assert.deepEqual(G.resizeRect(rect, 'e', 50, 0, bounds), { left: 100, top: 100, width: 250, height: 200 });
+  assert.deepEqual(G.resizeRect(rect, 'w', 50, 0, bounds), { left: 150, top: 100, width: 150, height: 200 });
+  assert.deepEqual(G.resizeRect(rect, 'n', 0, 30, bounds), { left: 100, top: 130, width: 200, height: 170 });
+  assert.deepEqual(G.resizeRect(rect, 's', 0, 999, bounds), { left: 100, top: 100, width: 200, height: 400 });
+  assert.deepEqual(G.resizeRect(rect, 'ne', 10, -10, bounds), { left: 100, top: 90, width: 210, height: 210 });
+  assert.deepEqual(G.resizeRect(rect, 'sw', -10, 10, bounds), { left: 90, top: 100, width: 210, height: 210 });
+});
+
+test('resizeRect clamps to bounds and enforces the minimum size', () => {
+  const bounds = { left: 0, top: 0, width: 500, height: 500 };
+  const rect = { left: 100, top: 100, width: 200, height: 200 };
+  assert.deepEqual(G.resizeRect(rect, 'se', 900, 900, bounds), { left: 100, top: 100, width: 400, height: 400 });
+  assert.deepEqual(G.resizeRect(rect, 'nw', -400, -400, bounds), { left: 0, top: 0, width: 300, height: 300 });
+  assert.deepEqual(G.resizeRect(rect, 'w', 400, 0, bounds, 24), { left: 276, top: 100, width: 24, height: 200 });
+  assert.deepEqual(G.resizeRect(rect, 'n', 0, 400, bounds, 24), { left: 100, top: 276, width: 200, height: 24 });
+  assert.deepEqual(G.resizeRect(rect, 'e', -400, 0, bounds, 24), { left: 100, top: 100, width: 24, height: 200 });
+  assert.deepEqual(G.resizeRect(rect, 's', 0, -400, bounds, 24), { left: 100, top: 100, width: 200, height: 24 });
+  assert.deepEqual(G.resizeRect(rect, 'unknown', 50, 50, bounds), rect);
+});
+
+test('selectionIsValid rejects tiny or malformed selections', () => {
+  assert.equal(G.selectionIsValid({ left: 0, top: 0, width: 100, height: 100 }), true);
+  assert.equal(G.selectionIsValid({ left: 0, top: 0, width: 24, height: 24 }), true);
+  assert.equal(G.selectionIsValid({ left: 0, top: 0, width: 23.9, height: 100 }), false);
+  assert.equal(G.selectionIsValid({ left: 0, top: 0, width: 100, height: 10 }), false);
+  assert.equal(G.selectionIsValid(null), false);
+  assert.equal(G.selectionIsValid({ left: 0, top: 0, width: NaN, height: 100 }), false);
+});
+
+test('computeCropRect maps selection coordinates into capture pixels', () => {
+  const viewport = { left: 0, top: 0, width: 1200, height: 800 };
+  const pixel = { width: 2400, height: 1600 };
+  assert.deepEqual(G.computeCropRect({ left: 100, top: 50, width: 300, height: 200 }, viewport, pixel), { x: 200, y: 100, width: 600, height: 400 });
+});
+
+test('computeCropRect handles offset viewports and clamps to pixel bounds', () => {
+  const viewport = { left: 20, top: 30, width: 600, height: 400 };
+  const pixel = { width: 600, height: 400 };
+  assert.deepEqual(G.computeCropRect({ left: 20, top: 30, width: 600, height: 400 }, viewport, pixel), { x: 0, y: 0, width: 600, height: 400 });
+  const clamped = G.computeCropRect({ left: -50, top: -50, width: 400, height: 400 }, viewport, pixel);
+  assert.equal(clamped.x, 0);
+  assert.equal(clamped.y, 0);
+  assert.equal(clamped.width, 400);
+  assert.equal(clamped.height, 400);
+  const out = G.computeCropRect({ left: 590, top: 390, width: 100, height: 100 }, viewport, pixel);
+  assert.equal(out.x, 570);
+  assert.equal(out.y, 360);
+  assert.equal(out.width, 30);
+  assert.equal(out.height, 40);
+  const tiny = G.computeCropRect({ left: 10, top: 10, width: 0.1, height: 0.1 }, viewport, pixel);
+  assert.ok(tiny.width >= 1 && tiny.height >= 1);
+});
+
+test('computeCaptureScale keeps native resolution when within limits', () => {
+  assert.equal(G.computeCaptureScale(1200, 800, 1), 1);
+  assert.equal(G.computeCaptureScale(1200, 800, 2), 2);
+  assert.equal(G.computeCaptureScale(600, 400, 3), 3);
+  assert.equal(G.computeCaptureScale(600, 400, 8), 4);
+  assert.equal(G.computeCaptureScale(1200, 800, 3) < 3, true);
+  assert.equal(G.computeCaptureScale(400, 300, 1), 1);
+});
+
+test('computeCaptureScale downscales oversized viewports instead of upscaling', () => {
+  const wide = G.computeCaptureScale(3000, 2000, 2);
+  assert.ok(wide < 2);
+  assert.ok(3000 * wide <= 2560.001);
+  assert.ok(2000 * wide <= 2560.001);
+  const huge = G.computeCaptureScale(5000, 4000, 2);
+  assert.ok(huge * 5000 <= 2560.01 || huge * 5000 * huge * 4000 <= 4500000.1);
+  assert.ok(5000 * huge * 4000 * huge <= 4500000 + 5000);
+  assert.ok(huge <= 0.5);
+  const pixelBound = G.computeCaptureScale(1000, 1000, 4, { maxSide: 99999, maxPixels: 1000000 });
+  assert.equal(pixelBound, 1);
+});
+
+test('rect helpers intersect correctly', () => {
+  const a = { left: 0, top: 0, width: 100, height: 100 };
+  assert.equal(G.rectsIntersect(a, { left: 50, top: 50, width: 100, height: 100 }), true);
+  assert.equal(G.rectsIntersect(a, { left: 100, top: 0, width: 10, height: 10 }), false);
+  assert.deepEqual(G.intersectRects(a, { left: 50, top: 50, width: 100, height: 100 }), { left: 50, top: 50, width: 50, height: 50 });
+});
+
+/* ================= config ================= */
+
+test('default settings and normalisation', () => {
+  assert.equal(C.PLUGIN_ID, 'study-ai-assistant');
+  assert.equal(C.SECRET_ID, 'study-ai-assistant-api-key');
+  const d = C.normalizeSettings(null);
+  assert.equal(d.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(d.model, '');
+  assert.equal(d.showFullscreenButton, true);
+  assert.equal(d.showRegionButton, true);
+  assert.equal('showScreenshotButtons' in d, false);
+  assert.equal(d.allowInsecureHttp, false);
+  assert.deepEqual(d.orb, { side: 'right', ratio: 0.5 });
+  const n = C.normalizeSettings({
+    baseUrl: ' https://example.com/v1/ ',
+    model: ' gpt-4o ',
+    showFullscreenButton: false,
+    showRegionButton: false,
+    allowInsecureHttp: true,
+    orb: { side: 'left', ratio: 3 },
+    apiKey: 'sk-should-not-survive',
+  });
+  assert.equal(n.baseUrl, 'https://example.com/v1/');
+  assert.equal(n.model, 'gpt-4o');
+  assert.equal(n.showFullscreenButton, false);
+  assert.equal(n.showRegionButton, false);
+  assert.equal('showScreenshotButtons' in n, false);
+  assert.equal(n.allowInsecureHttp, true);
+  assert.deepEqual(n.orb, { side: 'left', ratio: 1 });
+  assert.equal('apiKey' in n, false);
+  const weird = C.normalizeSettings({ orb: { side: 'top', ratio: 'x' }, baseUrl: '   ', model: 42 });
+  assert.deepEqual(weird.orb, { side: 'right', ratio: 0.5 });
+  assert.equal(weird.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(weird.model, '');
+  assert.equal(weird.showFullscreenButton, true);
+  assert.equal(weird.showRegionButton, true);
+});
+
+test('screenshot button toggles migrate legacy showScreenshotButtons data', () => {
+  const legacyOff = C.normalizeSettings({ showScreenshotButtons: false, model: 'm' });
+  assert.equal(legacyOff.showFullscreenButton, false);
+  assert.equal(legacyOff.showRegionButton, false);
+  assert.equal('showScreenshotButtons' in legacyOff, false);
+  const legacyOn = C.normalizeSettings({ showScreenshotButtons: true });
+  assert.equal(legacyOn.showFullscreenButton, true);
+  assert.equal(legacyOn.showRegionButton, true);
+  const legacyMissing = C.normalizeSettings({ model: 'm' });
+  assert.equal(legacyMissing.showFullscreenButton, true);
+  assert.equal(legacyMissing.showRegionButton, true);
+  const fullOffOnly = C.normalizeSettings({ showFullscreenButton: false });
+  assert.equal(fullOffOnly.showFullscreenButton, false);
+  assert.equal(fullOffOnly.showRegionButton, true);
+  const regionOffOnly = C.normalizeSettings({ showRegionButton: false });
+  assert.equal(regionOffOnly.showFullscreenButton, true);
+  assert.equal(regionOffOnly.showRegionButton, false);
+  const newOverridesLegacy = C.normalizeSettings({
+    showScreenshotButtons: false,
+    showFullscreenButton: true,
+    showRegionButton: false,
+  });
+  assert.equal(newOverridesLegacy.showFullscreenButton, true);
+  assert.equal(newOverridesLegacy.showRegionButton, false);
+  const nonBoolean = C.normalizeSettings({ showFullscreenButton: 'no', showRegionButton: 0 });
+  assert.equal(nonBoolean.showFullscreenButton, true);
+  assert.equal(nonBoolean.showRegionButton, true);
+  const serialized = C.serializeSettings({ showScreenshotButtons: false });
+  assert.deepEqual(Object.keys(serialized).sort(), ['allowInsecureHttp', 'baseUrl', 'model', 'orb', 'showFullscreenButton', 'showRegionButton']);
+  assert.equal(serialized.showFullscreenButton, false);
+  assert.equal(serialized.showRegionButton, false);
+  assert.equal('showScreenshotButtons' in serialized, false);
+  assert.equal(C.DEFAULT_SETTINGS.showFullscreenButton, true);
+  assert.equal(C.DEFAULT_SETTINGS.showRegionButton, true);
+});
+
+test('serializeSettings whitelists non-secret fields only', () => {
+  const out = C.serializeSettings({
+    ...C.DEFAULT_SETTINGS,
+    model: 'm1',
+    apiKey: 'sk-1234567890abcdef',
+    key: 'x',
+    authorization: 'Bearer abc',
+    secret: 'y',
+    token: 'z',
+    orb: { side: 'left', ratio: 0.25, extra: 1 },
+  });
+  assert.deepEqual(Object.keys(out).sort(), ['allowInsecureHttp', 'baseUrl', 'model', 'orb', 'showFullscreenButton', 'showRegionButton']);
+  assert.deepEqual(Object.keys(out.orb).sort(), ['ratio', 'side']);
+  const json = JSON.stringify(out);
+  for (const leak of ['sk-1234567890abcdef', 'Bearer', 'authorization', 'apiKey', 'token', 'secret']) {
+    assert.equal(json.includes(leak), false, `leaked ${leak}`);
+  }
+});
+
+test('maskSecret shows a prefix marker plus last four characters', () => {
+  assert.equal(C.maskSecret('sk-1234567890abcdef'), 'sk-\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022cdef');
+  assert.equal(C.maskSecret('sk-proj-abcdefghijklmnop1234'), 'sk-\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022 1234'.replace(' ', ''));
+  assert.equal(C.maskSecret('abcdefghijklmnop'), '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022mnop');
+  assert.equal(C.maskSecret('short'), '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022');
+  assert.equal(C.maskSecret(''), '');
+  assert.equal(C.maskSecret(null), '');
+  assert.equal(C.maskSecret('sk-1234567890abcdef').includes('123456'), false);
+});
+
+test('isMaskedValue detects placeholder masks', () => {
+  assert.equal(C.isMaskedValue('sk-\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022cdef'), true);
+  assert.equal(C.isMaskedValue('\u25cf\u25cf\u25cf'), true);
+  assert.equal(C.isMaskedValue('***'), true);
+  assert.equal(C.isMaskedValue('sk-real-key-123456'), false);
+  assert.equal(C.isMaskedValue(''), false);
+  assert.equal(C.isMaskedValue(undefined), false);
+});
+
+test('classifyKeyInput separates noop, invalid and replace', () => {
+  assert.deepEqual(C.classifyKeyInput(''), { action: 'noop' });
+  assert.deepEqual(C.classifyKeyInput('   \n\t'), { action: 'noop' });
+  assert.deepEqual(C.classifyKeyInput(null), { action: 'noop' });
+  assert.deepEqual(C.classifyKeyInput('sk-\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022cdef'), { action: 'invalid', reason: 'masked' });
+  assert.deepEqual(C.classifyKeyInput('sk-abc def'), { action: 'invalid', reason: 'whitespace' });
+  assert.deepEqual(C.classifyKeyInput('sk-abc\ndef'), { action: 'invalid', reason: 'control' });
+  assert.deepEqual(C.classifyKeyInput(`sk-${'a'.repeat(4096)}`), { action: 'invalid', reason: 'too-long' });
+  assert.deepEqual(C.classifyKeyInput('  sk-test-1234567890  '), { action: 'replace', value: 'sk-test-1234567890' });
+});
+
+test('maskSecret output is never accepted as a real key', () => {
+  for (const secret of ['sk-1234567890abcdef', 'sk-proj-abcdefghijklmnop1234', 'abcdefghijklmnop', 'short']) {
+    const mask = C.maskSecret(secret);
+    assert.ok(mask);
+    assert.deepEqual(C.classifyKeyInput(mask), { action: 'invalid', reason: 'masked' });
+    assert.deepEqual(C.classifyKeyInput(` ${mask} `), { action: 'invalid', reason: 'masked' });
+  }
+});
+
+test('isLocalHostname recognises loopback names only', () => {
+  assert.equal(C.isLocalHostname('localhost'), true);
+  assert.equal(C.isLocalHostname('LOCALHOST'), true);
+  assert.equal(C.isLocalHostname('127.0.0.1'), true);
+  assert.equal(C.isLocalHostname('::1'), true);
+  assert.equal(C.isLocalHostname('[::1]'), true);
+  assert.equal(C.isLocalHostname('dev.localhost'), true);
+  assert.equal(C.isLocalHostname('example.com'), false);
+  assert.equal(C.isLocalHostname('localhost.evil.com'), false);
+  assert.equal(C.isLocalHostname('10.0.0.5'), false);
+  assert.equal(C.isLocalHostname(''), false);
+});
+
+test('validateBaseUrl accepts clean HTTPS URLs and strips query/hash/trailing slash', () => {
+  assert.deepEqual(C.validateBaseUrl('https://api.openai.com/v1'), { ok: true, url: 'https://api.openai.com/v1', error: '' });
+  assert.equal(C.validateBaseUrl('  https://api.openai.com/v1/  ').url, 'https://api.openai.com/v1');
+  assert.equal(C.validateBaseUrl('https://proxy.example.com/openai/v1/?x=1#frag').url, 'https://proxy.example.com/openai/v1');
+  assert.equal(C.validateBaseUrl('https://example.com/').url, 'https://example.com');
+  assert.equal(C.validateBaseUrl('https://example.com').url, 'https://example.com');
+});
+
+test('validateBaseUrl allows localhost HTTP and rejects public HTTP unless opted in', () => {
+  assert.equal(C.validateBaseUrl('http://localhost:11434/v1').ok, true);
+  assert.equal(C.validateBaseUrl('http://127.0.0.1:8000/v1').url, 'http://127.0.0.1:8000/v1');
+  const pub = C.validateBaseUrl('http://api.example.com/v1');
+  assert.equal(pub.ok, false);
+  assert.match(pub.error, /HTTPS/);
+  const lan = C.validateBaseUrl('http://192.168.1.20:8000/v1', { allowInsecureHttp: true });
+  assert.equal(lan.ok, true);
+  assert.equal(lan.url, 'http://192.168.1.20:8000/v1');
+});
+
+test('validateBaseUrl rejects malformed values and embedded credentials', () => {
+  for (const bad of ['', '   ', 'api.openai.com/v1', 'ftp://example.com/v1', 'https://user:pass@example.com/v1', 'https://example.com/v 1', 'not a url']) {
+    const r = C.validateBaseUrl(bad);
+    assert.equal(r.ok, false, `expected invalid: ${JSON.stringify(bad)}`);
+    assert.ok(r.error.length > 0);
+  }
+});
+
+test('chatEndpointFor resolves the completions endpoint', () => {
+  assert.equal(C.chatEndpointFor('https://api.openai.com/v1'), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(C.chatEndpointFor('https://api.openai.com/v1/'), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(C.chatEndpointFor('https://api.openai.com/v1/chat/completions'), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(C.chatEndpointFor('https://api.openai.com/v1/chat/completions/'), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(C.chatEndpointFor(''), '');
+});
+
+test('validateRequestConfig reports missing fields without echoing the key', () => {
+  const bad = C.validateRequestConfig({ baseUrl: '', model: '', apiKey: 'sk-supersecret-999', allowInsecureHttp: false });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.errors.length, 2);
+  assert.equal(JSON.stringify(bad).includes('sk-supersecret-999'), false);
+  assert.equal(bad.endpoint, '');
+  const ok = C.validateRequestConfig({ baseUrl: 'https://api.openai.com/v1/', model: 'gpt-4o-mini', apiKey: 'sk-supersecret-999' });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.endpoint, 'https://api.openai.com/v1/chat/completions');
+  assert.equal(JSON.stringify(ok).includes('sk-supersecret-999'), false);
+  const badModel = C.validateRequestConfig({ baseUrl: 'https://api.openai.com/v1', model: 'bad model', apiKey: 'sk-x123456' });
+  assert.equal(badModel.ok, false);
+  assert.ok(badModel.errors.some((e) => e.includes('模型 ID')));
+  const insecure = C.validateRequestConfig({ baseUrl: 'http://192.168.1.2:8000/v1', model: 'm', apiKey: 'k', allowInsecureHttp: false });
+  assert.equal(insecure.ok, false);
+  assert.equal(C.validateRequestConfig({ baseUrl: 'http://192.168.1.2:8000/v1', model: 'm', apiKey: 'k', allowInsecureHttp: true }).ok, true);
+});
+
+test('redactText removes literal secrets and common credential shapes', () => {
+  const secret = 'sk-literal-ABCDEF123456';
+  const out = C.redactText(`boom ${secret} and ${secret}`, [secret]);
+  assert.equal(out.includes(secret), false);
+  assert.equal(out.split('[\u5df2\u9690\u85cf]').length - 1, 2);
+  assert.equal(C.redactText('Authorization: Bearer abc123xyz', [secret]).includes('abc123xyz'), false);
+  assert.equal(C.redactText('{"api_key":"mykeyvalue123"}').includes('mykeyvalue123'), false);
+  assert.equal(C.redactText('https://x.test/?api_key=topsecret99&a=1').includes('topsecret99'), false);
+  assert.equal(C.redactText('use sk-abcdefghijk here').includes('sk-abcdefghijk'), false);
+  assert.equal(C.redactText('x-api-key: zzzz9999').includes('zzzz9999'), false);
+  const special = 'sk-a+b$c(d)';
+  assert.equal(C.redactText(`val ${special}!`, [special]).includes(special), false);
+  assert.equal(C.redactText('plain normal message', [secret]), 'plain normal message');
+});
+
+test('sanitizeErrorForLog redacts, collapses whitespace and truncates', () => {
+  const secret = 'sk-topppppp-123456';
+  const err = new Error(`bad\n   thing with ${secret} ${'x'.repeat(800)}`);
+  const safe = C.sanitizeErrorForLog(err, [secret]);
+  assert.equal(safe.includes(secret), false);
+  assert.ok(safe.length <= 501);
+  assert.ok(safe.endsWith('\u2026'));
+  assert.ok(safe.startsWith('bad thing with'));
+  assert.equal(C.sanitizeErrorForLog('hello', []), 'hello');
+  assert.ok(C.sanitizeErrorForLog(null, []).length === 0);
+});
+
+/* ================= chat ================= */
+
+test('sanitizeModelMarkdown escapes raw HTML but keeps markdown and math intact', () => {
+  assert.equal(A.sanitizeModelMarkdown('<script>alert(1)</script>'), '&lt;script&gt;alert(1)&lt;/script&gt;');
+  assert.equal(A.sanitizeModelMarkdown('before <img src=x onerror=alert(1)> after'), 'before &lt;img src=x onerror=alert(1)&gt; after');
+  assert.equal(A.sanitizeModelMarkdown('## 标题\n**粗体** 和 $a<b$ 与 a < b'), '## 标题\n**粗体** 和 $a<b$ 与 a < b');
+  assert.equal(A.sanitizeModelMarkdown('inline `<div>` stays'), 'inline `<div>` stays');
+  assert.equal(A.sanitizeModelMarkdown('</div>'), '&lt;/div&gt;');
+  assert.equal(A.sanitizeModelMarkdown('<!-- note -->'), '&lt;!-- note --&gt;');
+  assert.equal(A.sanitizeModelMarkdown('line with <span\nnext line >'), 'line with <span\nnext line >');
+  assert.equal(A.sanitizeModelMarkdown('5<6 and 7>6'), '5<6 and 7>6');
+});
+
+test('sanitizeModelMarkdown leaves fenced code blocks untouched', () => {
+  const md = 'text <b>x</b>\n```html\n<div class="a">hi</div>\n<script>1</script>\n```\nend <i>y</i>';
+  const out = A.sanitizeModelMarkdown(md);
+  assert.ok(out.includes('<div class="a">hi</div>'));
+  assert.ok(out.includes('<script>1</script>'));
+  assert.ok(out.startsWith('text &lt;b&gt;x&lt;/b&gt;'));
+  assert.ok(out.endsWith('end &lt;i&gt;y&lt;/i&gt;'));
+  const tilde = '~~~\n<a href="x">y</a>\n~~~\n<b>z</b>';
+  const outT = A.sanitizeModelMarkdown(tilde);
+  assert.ok(outT.includes('<a href="x">y</a>'));
+  assert.ok(outT.endsWith('&lt;b&gt;z&lt;/b&gt;'));
+});
+
+test('trimHistory keeps recent messages, drops leading assistant and enforces limits', () => {
+  const entries = [
+    { role: 'assistant', text: 'old greeting' },
+    { role: 'user', text: 'q1' },
+    { role: 'assistant', text: 'a1' },
+    { role: 'user', text: 'q2' },
+    { role: 'assistant', text: 'a2' },
+  ];
+  assert.deepEqual(A.trimHistory(entries), entries.slice(1));
+  assert.deepEqual(A.trimHistory(entries, { maxMessages: 2 }), [
+    { role: 'user', text: 'q2' },
+    { role: 'assistant', text: 'a2' },
+  ]);
+  assert.deepEqual(A.trimHistory(entries, { maxMessages: 3 }), [
+    { role: 'user', text: 'q2' },
+    { role: 'assistant', text: 'a2' },
+  ]);
+  assert.deepEqual(A.trimHistory(entries, { maxMessages: 4 }), [
+    { role: 'user', text: 'q1' },
+    { role: 'assistant', text: 'a1' },
+    { role: 'user', text: 'q2' },
+    { role: 'assistant', text: 'a2' },
+  ]);
+  assert.deepEqual(A.trimHistory(entries.slice(0, 1)), []);
+  assert.deepEqual(A.trimHistory([{ role: 'assistant', text: 'only' }]), []);
+});
+
+test('trimHistory truncates oversized messages and stops at the char budget', () => {
+  const long = { role: 'user', text: 'x'.repeat(50) };
+  const trimmed = A.trimHistory([long], { maxMessageChars: 10 });
+  assert.equal(trimmed.length, 1);
+  assert.equal(trimmed[0].text.length, 10);
+  assert.ok(trimmed[0].text.endsWith('\u2026'));
+  const entries = [
+    { role: 'user', text: 'a'.repeat(30) },
+    { role: 'assistant', text: 'b'.repeat(30) },
+    { role: 'user', text: 'c'.repeat(30) },
+    { role: 'assistant', text: 'd'.repeat(30) },
+  ];
+  const limited = A.trimHistory(entries, { maxChars: 60 });
+  assert.equal(limited.length, 2);
+  assert.equal(limited[0].text, 'c'.repeat(30));
+  assert.equal(limited[1].text, 'd'.repeat(30));
+  assert.equal(limited[0].role, 'user');
+  const tiny = A.trimHistory([{ role: 'user', text: 'c'.repeat(30) }], { maxChars: 12 });
+  assert.equal(tiny.length, 1);
+  assert.ok(tiny[0].text.length <= 12);
+  assert.ok(tiny[0].text.endsWith('\u2026'));
+  const malformed = A.trimHistory([null, { role: 'system', text: 'x' }, { role: 'user', text: '  ' }, { role: 'user', text: 'ok' }]);
+  assert.deepEqual(malformed, [{ role: 'user', text: 'ok' }]);
+  assert.deepEqual(A.trimHistory(null), []);
+});
+
+test('buildChatPayload sends plain text as a string content', () => {
+  const payload = A.buildChatPayload({
+    model: ' gpt-4o ',
+    history: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'hello' }],
+    userText: '  next question  ',
+    imageDataUrls: [],
+  });
+  assert.deepEqual(payload, {
+    model: 'gpt-4o',
+    stream: false,
+    messages: [
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'hello' },
+      { role: 'user', content: 'next question' },
+    ],
+  });
+});
+
+test('buildChatPayload sends multimodal content when a screenshot is attached', () => {
+  const img = 'data:image/png;base64,AAAA';
+  const payload = A.buildChatPayload({ model: 'm', history: [], userText: 'explain', imageDataUrls: [img] });
+  assert.deepEqual(payload.messages, [{
+    role: 'user',
+    content: [
+      { type: 'text', text: 'explain' },
+      { type: 'image_url', image_url: { url: img } },
+    ],
+  }]);
+  const imageOnly = A.buildChatPayload({ model: 'm', history: [], userText: '   ', imageDataUrls: [img] });
+  assert.deepEqual(imageOnly.messages[0].content, [{ type: 'image_url', image_url: { url: img } }]);
+});
+
+test('buildChatPayload keeps only one valid raster data URL and rejects other schemes', () => {
+  const png = 'data:image/png;base64,AAAA';
+  const jpg = 'data:image/jpeg;base64,BBBB';
+  const payload = A.buildChatPayload({ model: 'm', history: [], userText: 'x', imageDataUrls: [png, jpg] });
+  const parts = payload.messages[0].content;
+  assert.equal(parts.length, 2);
+  assert.equal(parts[1].image_url.url, png);
+  const bad = A.buildChatPayload({
+    model: 'm',
+    history: [],
+    userText: 'x',
+    imageDataUrls: ['https://evil.test/a.png', 'javascript:alert(1)', 'data:image/svg+xml;base64,AAAA', 'data:text/html;base64,AAAA'],
+  });
+  assert.equal(typeof bad.messages[0].content, 'string');
+  assert.equal(A.isImageDataUrl('data:image/webp;base64,CCCC'), true);
+  assert.equal(A.isImageDataUrl('data:image/svg+xml;base64,CCCC'), false);
+  assert.equal(A.isImageDataUrl('https://example.com/x.png'), false);
+});
+
+test('buildChatPayload throws on empty input or missing model', () => {
+  assert.throws(() => A.buildChatPayload({ model: 'm', history: [], userText: '   ', imageDataUrls: [] }), /请输入内容或添加截图/);
+  assert.throws(() => A.buildChatPayload({ model: '  ', history: [], userText: 'hi' }), /缺少模型 ID/);
+});
+
+test('buildChatPayload does not duplicate history screenshots', () => {
+  const oldImg = 'data:image/png;base64,OLDOLD';
+  const history = [
+    { role: 'user', text: 'old question', imageDataUrl: oldImg },
+    { role: 'assistant', text: 'old answer', imageDataUrl: oldImg },
+  ];
+  const payload = A.buildChatPayload({ model: 'm', history, userText: 'new', imageDataUrls: ['data:image/png;base64,NEWNEW'] });
+  const json = JSON.stringify(payload);
+  assert.equal(json.includes('OLDOLD'), false);
+  assert.equal((json.match(/"type":"image_url"/g) || []).length, 1);
+  assert.ok(json.includes('NEWNEW'));
+});
+
+test('canSend reflects draft, attachment and sending state', () => {
+  assert.deepEqual(A.canSend({ text: '', hasAttachment: false, isSending: false }), { ok: false, reason: 'empty' });
+  assert.deepEqual(A.canSend({ text: '   ', hasAttachment: false }), { ok: false, reason: 'empty' });
+  assert.deepEqual(A.canSend({ text: '', hasAttachment: true }), { ok: true, reason: '' });
+  assert.deepEqual(A.canSend({ text: 'hello' }), { ok: true, reason: '' });
+  assert.deepEqual(A.canSend({ text: 'hello', isSending: true }), { ok: false, reason: 'sending' });
+  assert.deepEqual(A.canSend({ text: 'x'.repeat(A.MAX_INPUT_CHARS + 1) }), { ok: false, reason: 'too-long' });
+  assert.equal(A.canSend({ text: 'x'.repeat(A.MAX_INPUT_CHARS) }).ok, true);
+});
+
+test('parseChatResponse extracts string and multimodal answers', () => {
+  assert.deepEqual(A.parseChatResponse({ choices: [{ message: { role: 'assistant', content: 'Hello **world**' } }] }), { ok: true, text: 'Hello **world**' });
+  assert.deepEqual(
+    A.parseChatResponse({ choices: [{ message: { content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }, { type: 'image', url: 'x' }, 'c'] } }] }),
+    { ok: true, text: 'abc' },
+  );
+  assert.deepEqual(A.parseChatResponse({ choices: [{ text: 'legacy' }] }), { ok: true, text: 'legacy' });
+});
+
+test('parseChatResponse reports provider and malformed errors with secrets redacted', () => {
+  const secret = 'sk-secret-123456789';
+  const err = A.parseChatResponse({ error: { message: `invalid key ${secret}` } }, [secret]);
+  assert.equal(err.ok, false);
+  assert.ok(err.error.includes('服务商返回错误'));
+  assert.equal(err.error.includes(secret), false);
+  assert.equal(A.parseChatResponse({ choices: [] }).ok, false);
+  assert.equal(A.parseChatResponse({ choices: [{ message: { content: '   ' } }] }).ok, false);
+  assert.equal(A.parseChatResponse(null).ok, false);
+  assert.equal(A.parseChatResponse('text').ok, false);
+  assert.equal(A.parseChatResponse({ error: 'bad' }).error.includes('bad'), true);
+});
+
+test('describeHttpError gives friendly status messages and redacts details', () => {
+  const secret = 'sk-body-secret-123456';
+  assert.match(A.describeHttpError(401, ''), /API Key/);
+  assert.match(A.describeHttpError(403, ''), /权限/);
+  assert.match(A.describeHttpError(404, ''), /Base URL/);
+  assert.match(A.describeHttpError(429, ''), /429/);
+  assert.match(A.describeHttpError(500, ''), /暂时不可用/);
+  assert.match(A.describeHttpError(418, ''), /HTTP 418/);
+  const body = JSON.stringify({ error: { message: `Incorrect API key provided: ${secret}` } });
+  const msg = A.describeHttpError(401, body, [secret]);
+  assert.equal(msg.includes(secret), false);
+  assert.ok(msg.includes('Incorrect API key provided'));
+  assert.ok(msg.includes('[已隐藏]'));
+  const skBody = 'upstream said sk-anotherkey98765 failed';
+  assert.equal(A.describeHttpError(400, skBody).includes('sk-anotherkey98765'), false);
+  const long = A.describeHttpError(400, 'e'.repeat(600));
+  assert.ok(long.length < 400);
+  assert.ok(long.endsWith('…') || long.length <= 320);
+  assert.match(A.describeHttpError(429, 'rate limited'), /rate limited/);
+});
+
+test('withTimeout resolves, rejects and fires onTimeout', async () => {
+  assert.equal(await A.withTimeout(Promise.resolve(7), 100, 'timeout'), 7);
+  await assert.rejects(() => A.withTimeout(new Promise(() => {}), 20, '请求超时了'), /请求超时了/);
+  let fired = 0;
+  await assert.rejects(
+    () => A.withTimeout(new Promise((resolve) => setTimeout(() => resolve('late'), 60)), 10, 'slow', () => { fired += 1; }),
+    /slow/,
+  );
+  assert.equal(fired, 1);
+  await assert.rejects(() => A.withTimeout(Promise.reject(new Error('upstream down')), 50, 'slow'), /upstream down/);
+  assert.equal(A.REQUEST_TIMEOUT_MS, 120000);
+});
+
+test('buildAuthHeaders trims the key and keeps headers minimal', () => {
+  assert.deepEqual(A.buildAuthHeaders('  sk-abc12345  '), {
+    Authorization: 'Bearer sk-abc12345',
+    Accept: 'application/json',
+  });
+});
+
+test('chat module constants stay within the agreed bounds', () => {
+  assert.equal(A.MAX_HISTORY_MESSAGES, 10);
+  assert.equal(A.MAX_HISTORY_CHARS, 8000);
+  assert.equal(A.MAX_MESSAGE_CHARS, 4000);
+  assert.equal(A.MAX_INPUT_CHARS, 8000);
+  assert.equal(A.MAX_IMAGES_PER_REQUEST, 1);
+});

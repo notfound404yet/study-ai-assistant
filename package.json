@@ -1,0 +1,21 @@
+{
+  "name": "study-ai-assistant",
+  "version": "0.1.0",
+  "description": "A mobile-friendly Obsidian AI floating assistant with screenshot questions and secure API key storage.",
+  "type": "commonjs",
+  "main": "main.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node --check main.js",
+    "test": "node --test tests/study-ai-assistant.test.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.5",
+    "html2canvas": "1.4.1"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/notfound404yet/study-ai-assistant.git"
+  }
+}

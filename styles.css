@@ -1,0 +1,758 @@
+/* Study AI Assistant — all classes are prefixed with saia- */
+
+.saia-root {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.saia-root [hidden] {
+  display: none !important;
+}
+
+.saia-orb,
+.saia-panel,
+.saia-sel-overlay {
+  pointer-events: auto;
+}
+
+.saia-root.is-panel-open .saia-orb {
+  display: none;
+}
+
+.saia-root.is-capturing {
+  display: none !important;
+}
+
+.saia-root.is-selecting .saia-panel,
+.saia-root.is-selecting .saia-orb {
+  display: none;
+}
+
+/* Floating orb */
+
+.saia-orb {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.saia-orb:hover {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+}
+
+.saia-orb:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
+
+.saia-orb svg {
+  width: 24px;
+  height: 24px;
+}
+
+.saia-orb.is-dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+.saia-orb.is-fallback-icon {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+/* Panel */
+
+.saia-panel {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+}
+
+.saia-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 8px 12px;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex: 0 0 auto;
+}
+
+.saia-panel-title {
+  font-weight: 600;
+  font-size: var(--font-ui-small, 14px);
+}
+
+.saia-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.saia-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.saia-icon-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.saia-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.saia-icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.saia-btn-fallback {
+  font-size: 12px;
+  line-height: 1;
+}
+
+/* Messages */
+
+.saia-messages {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overscroll-behavior: contain;
+}
+
+.saia-empty {
+  margin: auto;
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small, 14px);
+  line-height: 1.6;
+}
+
+.saia-msg {
+  display: flex;
+}
+
+.saia-msg.is-user {
+  justify-content: flex-end;
+}
+
+.saia-msg.is-assistant {
+  justify-content: flex-start;
+}
+
+.saia-bubble {
+  max-width: 88%;
+  border-radius: 12px;
+  padding: 8px 12px;
+  line-height: 1.55;
+  font-size: var(--font-ui-small, 14px);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.saia-msg.is-user .saia-bubble {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  white-space: pre-wrap;
+}
+
+.saia-msg.is-assistant .saia-bubble {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.saia-md {
+  overflow-x: auto;
+}
+
+.saia-md > :first-child {
+  margin-top: 0;
+}
+
+.saia-md > :last-child {
+  margin-bottom: 0;
+}
+
+.saia-md p {
+  margin: 0 0 0.6em;
+}
+
+.saia-md ul,
+.saia-md ol {
+  margin: 0 0 0.6em;
+  padding-left: 1.4em;
+}
+
+.saia-md img {
+  max-width: 100%;
+  height: auto;
+}
+
+.saia-md table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.saia-md th,
+.saia-md td {
+  border: 1px solid var(--background-modifier-border);
+  padding: 4px 8px;
+}
+
+.saia-md pre {
+  overflow-x: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.saia-md code {
+  font-family: var(--font-monospace, monospace);
+  font-size: 0.92em;
+}
+
+.saia-md.is-plain {
+  white-space: pre-wrap;
+}
+
+.saia-msg-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.saia-copy-btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.saia-copy-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.saia-copy-btn.is-copied {
+  color: var(--text-success, var(--text-normal));
+}
+
+.saia-copy-btn.is-copy-failed {
+  color: var(--text-error, var(--text-normal));
+}
+
+/* Status bars */
+
+.saia-warning {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  background: var(--background-modifier-warning, rgba(255, 193, 7, 0.15));
+  color: var(--text-normal);
+  font-size: 12px;
+  line-height: 1.5;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.saia-warning-text {
+  word-break: break-word;
+}
+
+.saia-error {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--background-modifier-error, rgba(255, 0, 0, 0.12));
+  color: var(--text-error, var(--text-normal));
+  font-size: 12px;
+  line-height: 1.5;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.saia-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.saia-retry-btn {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+/* Attachment strip */
+
+.saia-attach {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--background-secondary);
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.saia-attach-thumb {
+  flex: 0 0 auto;
+  width: 56px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--background-modifier-border);
+}
+
+.saia-attach-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.saia-attach-label {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saia-attach-remove {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.saia-attach-remove:disabled {
+  opacity: 0.5;
+}
+
+/* Composer */
+
+.saia-composer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--background-primary);
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.saia-input {
+  width: 100%;
+  min-height: 44px;
+  max-height: 160px;
+  resize: none;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.45;
+  overflow-y: auto;
+}
+
+.saia-input:focus {
+  outline: none;
+  border-color: var(--interactive-accent);
+}
+
+.saia-input.is-over-limit {
+  border-color: var(--text-error, #d33);
+}
+
+.saia-input-hint {
+  color: var(--text-error, #d33);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.saia-composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.saia-composer-tools {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.saia-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 12px;
+  line-height: 1;
+  box-shadow: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.saia-tool-btn:hover {
+  background: var(--background-modifier-hover);
+}
+
+.saia-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.saia-tool-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.saia-tool-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.saia-tool-label {
+  display: inline-block;
+}
+
+.saia-send-btn {
+  flex: 0 0 auto;
+  min-height: 40px;
+  min-width: 72px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: none;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.saia-send-btn:hover {
+  background: var(--interactive-accent-hover, var(--interactive-accent));
+}
+
+.saia-send-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.saia-send-btn.is-sending {
+  opacity: 0.75;
+}
+
+/* Selection overlay */
+
+.saia-sel-overlay {
+  position: absolute;
+  overflow: hidden;
+  background: #000;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  border-radius: 0;
+}
+
+.saia-sel-backdrop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+
+.saia-sel-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+  cursor: move;
+  touch-action: none;
+}
+
+.saia-sel-handle {
+  position: absolute;
+  touch-action: none;
+  background: transparent;
+}
+
+.saia-sel-handle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  margin-top: -5px;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.55);
+  border-radius: 2px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.saia-sel-handle.is-nw,
+.saia-sel-handle.is-ne,
+.saia-sel-handle.is-se,
+.saia-sel-handle.is-sw {
+  width: 18px;
+  height: 18px;
+  z-index: 2;
+}
+
+.saia-sel-handle.is-n,
+.saia-sel-handle.is-s {
+  height: 18px;
+  left: 18px;
+  right: 18px;
+  z-index: 1;
+}
+
+.saia-sel-handle.is-e,
+.saia-sel-handle.is-w {
+  width: 18px;
+  top: 18px;
+  bottom: 18px;
+  z-index: 1;
+}
+
+.saia-sel-handle.is-nw {
+  left: -9px;
+  top: -9px;
+  cursor: nwse-resize;
+}
+
+.saia-sel-handle.is-n {
+  top: -9px;
+  cursor: ns-resize;
+}
+
+.saia-sel-handle.is-ne {
+  right: -9px;
+  top: -9px;
+  cursor: nesw-resize;
+}
+
+.saia-sel-handle.is-e {
+  right: -9px;
+  cursor: ew-resize;
+}
+
+.saia-sel-handle.is-se {
+  right: -9px;
+  bottom: -9px;
+  cursor: nwse-resize;
+}
+
+.saia-sel-handle.is-s {
+  bottom: -9px;
+  cursor: ns-resize;
+}
+
+.saia-sel-handle.is-sw {
+  left: -9px;
+  bottom: -9px;
+  cursor: nesw-resize;
+}
+
+.saia-sel-handle.is-w {
+  left: -9px;
+  cursor: ew-resize;
+}
+
+.saia-sel-toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  cursor: default;
+}
+
+.saia-sel-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  max-width: 340px;
+}
+
+.saia-sel-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.saia-sel-btn {
+  min-height: 44px;
+  min-width: 88px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: none;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.saia-sel-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.saia-sel-cancel {
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+.saia-sel-ok {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+/* Settings form (shared by the settings tab and the settings modal) */
+
+.saia-settings-modal {
+  max-width: 640px;
+}
+
+.saia-settings-modal .modal-content {
+  max-height: min(80vh, 720px);
+  overflow-y: auto;
+}
+
+.saia-key-input {
+  min-width: 200px;
+  margin-right: 8px;
+  flex: 1 1 auto;
+}
+
+.saia-settings-hint {
+  margin: -6px 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.saia-settings-hint.is-error {
+  color: var(--text-error, #d33);
+}
+
+.saia-settings-form .is-invalid {
+  border-color: var(--text-error, #d33) !important;
+}
+
+.saia-settings-privacy {
+  margin-top: 24px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.saia-settings-privacy-title {
+  font-weight: 600;
+  color: var(--text-normal);
+  margin-bottom: 4px;
+}
+
+.saia-settings-privacy p {
+  margin: 0;
+}
