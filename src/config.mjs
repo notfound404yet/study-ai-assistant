@@ -1,10 +1,22 @@
+import {
+  CUSTOM_PROVIDER_ID,
+  getDefaultModel,
+  getDefaultProviderId,
+  getProvider,
+  inferProviderId,
+  isKnownProviderId,
+} from './providers.mjs';
+
 export const PLUGIN_ID = 'study-ai-assistant';
 export const SECRET_ID = 'study-ai-assistant-api-key';
-export const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
+export const DEFAULT_PROVIDER_ID = getDefaultProviderId();
+export const DEFAULT_BASE_URL = getProvider(DEFAULT_PROVIDER_ID).baseUrl;
+export const DEFAULT_MODEL = getDefaultModel(DEFAULT_PROVIDER_ID);
 
 export const DEFAULT_SETTINGS = Object.freeze({
+  provider: DEFAULT_PROVIDER_ID,
   baseUrl: DEFAULT_BASE_URL,
-  model: '',
+  model: DEFAULT_MODEL,
   showFullscreenButton: true,
   showRegionButton: true,
   allowInsecureHttp: false,
@@ -24,9 +36,18 @@ export function normalizeSettings(raw) {
   const side = rawOrb.side === 'left' ? 'left' : 'right';
   const ratio = Math.min(1, Math.max(0, numOr(rawOrb.ratio, DEFAULT_SETTINGS.orb.ratio)));
   const legacyButtonsOff = r.showScreenshotButtons === false;
+  const rawBaseUrl = typeof r.baseUrl === 'string' ? r.baseUrl.trim() : '';
+  const baseUrl = rawBaseUrl || DEFAULT_SETTINGS.baseUrl;
+  let provider;
+  if (!rawBaseUrl) provider = inferProviderId(baseUrl);
+  else if (isKnownProviderId(r.provider)) provider = r.provider;
+  else provider = inferProviderId(rawBaseUrl);
+  let model = typeof r.model === 'string' ? r.model.trim() : '';
+  if (!model && provider !== CUSTOM_PROVIDER_ID) model = getDefaultModel(provider);
   return {
-    baseUrl: typeof r.baseUrl === 'string' && r.baseUrl.trim() ? r.baseUrl.trim() : DEFAULT_SETTINGS.baseUrl,
-    model: typeof r.model === 'string' ? r.model.trim() : '',
+    provider,
+    baseUrl,
+    model,
     showFullscreenButton: typeof r.showFullscreenButton === 'boolean' ? r.showFullscreenButton : !legacyButtonsOff,
     showRegionButton: typeof r.showRegionButton === 'boolean' ? r.showRegionButton : !legacyButtonsOff,
     allowInsecureHttp: r.allowInsecureHttp === true,
@@ -37,6 +58,7 @@ export function normalizeSettings(raw) {
 export function serializeSettings(settings) {
   const s = normalizeSettings(settings);
   return {
+    provider: s.provider,
     baseUrl: s.baseUrl,
     model: s.model,
     showFullscreenButton: s.showFullscreenButton,

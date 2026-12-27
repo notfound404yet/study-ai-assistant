@@ -7,9 +7,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const entry = path.join(here, 'src', 'entry.mjs');
 const outfile = path.join(here, 'main.js');
 
+const manifest = JSON.parse(fs.readFileSync(path.join(here, 'manifest.json'), 'utf8'));
 const notices = fs.readFileSync(path.join(here, 'THIRD_PARTY_NOTICES.md'), 'utf8');
 const banner = `/*
- * study-ai-assistant 0.1.0
+ * study-ai-assistant ${manifest.version}
  * Bundles html2canvas 1.4.1 (MIT, https://github.com/niklasvh/html2canvas)
 ${notices.split(/\r?\n/).map((line) => ` * ${line}`).join('\n')}
  */`;

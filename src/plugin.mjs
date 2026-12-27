@@ -36,6 +36,8 @@ import { ChatPanel } from './panel.mjs';
 import { SelectionOverlay } from './selection.mjs';
 import { StudyAiAssistantSettingTab } from './settings-tab.mjs';
 import { StudyAiAssistantSettingsModal } from './settings-modal.mjs';
+import { StudyAiAssistantAdvancedSettingsModal } from './advanced-settings-modal.mjs';
+import { checkModelAttachment } from './providers.mjs';
 import { canvasToPngDataUrl, captureViewport, describeLimitations } from './capture.mjs';
 
 const LOG_PREFIX = '[study-ai-assistant] ';
@@ -57,6 +59,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
   panel = null;
   orbController = null;
   settingsModal = null;
+  advancedSettingsModal = null;
   _cleanups = [];
   _destroyed = false;
   _mounted = false;
@@ -391,6 +394,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
 
   openSettingsModal() {
     if (this._destroyed) return;
+    this._closeAdvancedSettingsModal();
     if (this.settingsModal) {
       try {
         this.settingsModal.close();
@@ -401,6 +405,25 @@ export default class StudyAiAssistantPlugin extends Plugin {
     const modal = new StudyAiAssistantSettingsModal(this.app, this);
     this.settingsModal = modal;
     modal.open();
+  }
+
+  openAdvancedSettingsModal() {
+    if (this._destroyed) return;
+    this._closeAdvancedSettingsModal();
+    const modal = new StudyAiAssistantAdvancedSettingsModal(this.app, this);
+    this.advancedSettingsModal = modal;
+    modal.open();
+  }
+
+  _closeAdvancedSettingsModal() {
+    const modal = this.advancedSettingsModal;
+    this.advancedSettingsModal = null;
+    if (!modal) return;
+    try {
+      modal.close();
+    } catch {
+      // ignore teardown failures
+    }
   }
 
   async captureVisiblePage() {
@@ -585,6 +608,19 @@ export default class StudyAiAssistantPlugin extends Plugin {
       return;
     }
 
+    if (attachment) {
+      const guard = checkModelAttachment({
+        provider: this.settings.provider,
+        model: config.model,
+        hasAttachment: true,
+      });
+      if (!guard.ok) {
+        this.error = { text: `无法发送：${guard.error}`, retry: false };
+        if (panel) panel.render();
+        return;
+      }
+    }
+
     let payload;
     try {
       payload = buildChatPayload({
@@ -710,6 +746,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
         // ignore teardown failures
       }
     }
+    this._closeAdvancedSettingsModal();
     const modal = this.settingsModal;
     this.settingsModal = null;
     if (modal) {

@@ -756,3 +756,114 @@
 .saia-settings-privacy p {
   margin: 0;
 }
+
+/* Quick setup: provider / model presets */
+.saia-model-info {
+  margin: -4px 0 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.saia-model-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.saia-model-name {
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.saia-model-id {
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.saia-model-tag {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.saia-model-tag.is-vision {
+  background: rgba(46, 160, 67, 0.16);
+  color: var(--color-green, #2ea043);
+}
+
+.saia-model-tag.is-text-only {
+  background: rgba(210, 153, 34, 0.2);
+  color: var(--color-orange, #b26b00);
+}
+
+.saia-model-tag.is-custom {
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+
+.saia-model-desc {
+  color: var(--text-muted);
+}
+
+.saia-model-warn {
+  margin-top: 6px;
+  color: var(--text-error, #d33);
+  font-weight: 500;
+}
+
+.saia-model-warn.is-custom {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.saia-advanced-row {
+  display: flex;
+  justify-content: flex-start;
+  margin: 8px 0 16px;
+}
+
+.saia-advanced-btn {
+  cursor: pointer;
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--interactive-accent);
+  background: transparent;
+  color: var(--interactive-accent);
+  font-size: 13px;
+}
+
+.saia-advanced-btn:hover {
+  background: var(--background-modifier-hover);
+}
+
+.saia-advanced-modal {
+  max-width: 560px;
+}
+
+.saia-advanced-intro {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.saia-advanced-provider {
+  margin: -6px 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.saia-advanced-provider.is-custom {
+  color: var(--text-warning, #b26b00);
+}

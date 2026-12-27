@@ -6,11 +6,13 @@ const { test, before } = require('node:test');
 let G;
 let C;
 let A;
+let P;
 
 before(async () => {
   G = await import('../src/geometry.mjs');
   C = await import('../src/config.mjs');
   A = await import('../src/chat.mjs');
+  P = await import('../src/providers.mjs');
 });
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected ${a} ≈ ${b}`);
@@ -306,8 +308,9 @@ test('default settings and normalisation', () => {
   assert.equal(C.PLUGIN_ID, 'study-ai-assistant');
   assert.equal(C.SECRET_ID, 'study-ai-assistant-api-key');
   const d = C.normalizeSettings(null);
+  assert.equal(d.provider, 'openai');
   assert.equal(d.baseUrl, 'https://api.openai.com/v1');
-  assert.equal(d.model, '');
+  assert.equal(d.model, 'gpt-5.4-mini');
   assert.equal(d.showFullscreenButton, true);
   assert.equal(d.showRegionButton, true);
   assert.equal('showScreenshotButtons' in d, false);
@@ -322,6 +325,7 @@ test('default settings and normalisation', () => {
     orb: { side: 'left', ratio: 3 },
     apiKey: 'sk-should-not-survive',
   });
+  assert.equal(n.provider, 'custom');
   assert.equal(n.baseUrl, 'https://example.com/v1/');
   assert.equal(n.model, 'gpt-4o');
   assert.equal(n.showFullscreenButton, false);
@@ -332,8 +336,9 @@ test('default settings and normalisation', () => {
   assert.equal('apiKey' in n, false);
   const weird = C.normalizeSettings({ orb: { side: 'top', ratio: 'x' }, baseUrl: '   ', model: 42 });
   assert.deepEqual(weird.orb, { side: 'right', ratio: 0.5 });
+  assert.equal(weird.provider, 'openai');
   assert.equal(weird.baseUrl, 'https://api.openai.com/v1');
-  assert.equal(weird.model, '');
+  assert.equal(weird.model, 'gpt-5.4-mini');
   assert.equal(weird.showFullscreenButton, true);
   assert.equal(weird.showRegionButton, true);
 });
@@ -366,7 +371,7 @@ test('screenshot button toggles migrate legacy showScreenshotButtons data', () =
   assert.equal(nonBoolean.showFullscreenButton, true);
   assert.equal(nonBoolean.showRegionButton, true);
   const serialized = C.serializeSettings({ showScreenshotButtons: false });
-  assert.deepEqual(Object.keys(serialized).sort(), ['allowInsecureHttp', 'baseUrl', 'model', 'orb', 'showFullscreenButton', 'showRegionButton']);
+  assert.deepEqual(Object.keys(serialized).sort(), ['allowInsecureHttp', 'baseUrl', 'model', 'orb', 'provider', 'showFullscreenButton', 'showRegionButton']);
   assert.equal(serialized.showFullscreenButton, false);
   assert.equal(serialized.showRegionButton, false);
   assert.equal('showScreenshotButtons' in serialized, false);
@@ -385,7 +390,7 @@ test('serializeSettings whitelists non-secret fields only', () => {
     token: 'z',
     orb: { side: 'left', ratio: 0.25, extra: 1 },
   });
-  assert.deepEqual(Object.keys(out).sort(), ['allowInsecureHttp', 'baseUrl', 'model', 'orb', 'showFullscreenButton', 'showRegionButton']);
+  assert.deepEqual(Object.keys(out).sort(), ['allowInsecureHttp', 'baseUrl', 'model', 'orb', 'provider', 'showFullscreenButton', 'showRegionButton']);
   assert.deepEqual(Object.keys(out.orb).sort(), ['ratio', 'side']);
   const json = JSON.stringify(out);
   for (const leak of ['sk-1234567890abcdef', 'Bearer', 'authorization', 'apiKey', 'token', 'secret']) {
@@ -753,4 +758,280 @@ test('chat module constants stay within the agreed bounds', () => {
   assert.equal(A.MAX_MESSAGE_CHARS, 4000);
   assert.equal(A.MAX_INPUT_CHARS, 8000);
   assert.equal(A.MAX_IMAGES_PER_REQUEST, 1);
+});
+
+/* ================= providers ================= */
+
+test('provider presets expose exact ids, labels, base URLs and model ids', () => {
+  assert.equal(P.CUSTOM_PROVIDER_ID, 'custom');
+  assert.deepEqual(P.PROVIDERS.map((p) => p.id), ['openai', 'kimi', 'deepseek', 'custom']);
+  const byId = Object.fromEntries(P.PROVIDERS.map((p) => [p.id, p]));
+  assert.equal(byId.openai.label, 'OpenAI');
+  assert.equal(byId.openai.baseUrl, 'https://api.openai.com/v1');
+  assert.deepEqual(byId.openai.models.map((m) => m.id), ['gpt-5.4-mini', 'gpt-5.4', 'gpt-5.2']);
+  assert.deepEqual(byId.openai.models.map((m) => m.vision), [true, true, true]);
+  assert.equal(byId.kimi.label, 'Kimi（月之暗面）');
+  assert.equal(byId.kimi.baseUrl, 'https://api.moonshot.cn/v1');
+  assert.deepEqual(byId.kimi.models.map((m) => m.id), ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3']);
+  assert.deepEqual(byId.kimi.models.map((m) => m.vision), [true, true, true]);
+  assert.equal(byId.deepseek.label, 'DeepSeek（深度求索）');
+  assert.equal(byId.deepseek.baseUrl, 'https://api.deepseek.com');
+  assert.deepEqual(byId.deepseek.models.map((m) => m.id), ['deepseek-flash', 'deepseek-v4-pro']);
+  assert.deepEqual(byId.deepseek.models.map((m) => m.vision), [true, false]);
+  assert.equal(byId.custom.baseUrl, '');
+  assert.deepEqual(byId.custom.models, []);
+  for (const p of P.PROVIDERS) {
+    for (const m of p.models) {
+      assert.equal(typeof m.name, 'string');
+      assert.ok(m.name.length > 0);
+      assert.equal(typeof m.note, 'string');
+    }
+  }
+});
+
+test('each preset provider has a default model and custom has none', () => {
+  assert.equal(P.getDefaultProviderId(), 'openai');
+  assert.equal(P.getDefaultModel('openai'), 'gpt-5.4-mini');
+  assert.equal(P.getDefaultModel('kimi'), 'kimi-k3.1-pro');
+  assert.equal(P.getDefaultModel('deepseek'), 'deepseek-flash');
+  assert.equal(P.getDefaultModel('custom'), '');
+  assert.equal(P.getDefaultModel('nope'), '');
+  assert.deepEqual(P.getModels('custom'), []);
+  assert.deepEqual(P.getModels('nope'), []);
+  assert.equal(P.getProvider('custom').id, 'custom');
+  assert.equal(P.getProvider('nope'), null);
+  assert.equal(P.isKnownProviderId('kimi'), true);
+  assert.equal(P.isKnownProviderId('custom'), true);
+  assert.equal(P.isKnownProviderId('nope'), false);
+});
+
+test('model option labels show a friendly name plus vision tag', () => {
+  const mini = P.getModelInfo('openai', 'gpt-5.4-mini');
+  const pro = P.getModelInfo('deepseek', 'deepseek-v4-pro');
+  assert.equal(mini.name, 'GPT-5.4 Mini');
+  assert.equal(P.modelOptionLabel(mini), 'GPT-5.4 Mini · 支持截图');
+  assert.equal(pro.name, 'DeepSeek V4 Pro');
+  assert.equal(P.modelOptionLabel(pro), 'DeepSeek V4 Pro · 仅文字');
+  assert.equal(P.modelOptionLabel(null), '');
+  assert.equal(P.modelOptionLabel('x'), '');
+});
+
+test('getModelInfo and vision helpers only trust preset tables', () => {
+  assert.equal(P.getModelInfo('openai', 'gpt-5.4').id, 'gpt-5.4');
+  assert.equal(P.getModelInfo('openai', ' gpt-5.2 ').id, 'gpt-5.2');
+  assert.equal(P.getModelInfo('openai', 'unknown'), null);
+  assert.equal(P.getModelInfo('custom', 'deepseek-v4-pro'), null);
+  assert.equal(P.getModelInfo('openai', ''), null);
+  assert.equal(P.getModelInfo('openai', null), null);
+  assert.equal(P.modelSupportsVision('openai', 'gpt-5.4-mini'), true);
+  assert.equal(P.modelSupportsVision('kimi', 'kimi-k3'), true);
+  assert.equal(P.modelSupportsVision('deepseek', 'deepseek-flash'), true);
+  assert.equal(P.modelSupportsVision('deepseek', 'deepseek-v4-pro'), false);
+  assert.equal(P.modelSupportsVision('custom', 'deepseek-v4-pro'), null);
+  assert.equal(P.modelSupportsVision('deepseek', 'deepseek-unknown'), null);
+  assert.equal(P.modelSupportsVision('nope', 'gpt-5.4'), null);
+  assert.equal(P.isTextOnlyModel('deepseek', 'deepseek-v4-pro'), true);
+  assert.equal(P.isTextOnlyModel('deepseek', 'deepseek-flash'), false);
+  assert.equal(P.isTextOnlyModel('openai', 'my-custom-model'), false);
+  assert.equal(P.isTextOnlyModel('custom', 'deepseek-v4-pro'), false);
+});
+
+test('inferProviderId matches preset base URLs, aliases, case and paths', () => {
+  assert.equal(P.inferProviderId('https://api.openai.com/v1'), 'openai');
+  assert.equal(P.inferProviderId('https://api.openai.com/v1/'), 'openai');
+  assert.equal(P.inferProviderId('  HTTPS://API.OPENAI.COM/v1/chat/completions  '), 'openai');
+  assert.equal(P.inferProviderId('https://api.moonshot.cn/v1'), 'kimi');
+  assert.equal(P.inferProviderId('https://api.moonshot.cn/v1/'), 'kimi');
+  assert.equal(P.inferProviderId('https://api.moonshot.cn/v1/chat/completions'), 'kimi');
+  assert.equal(P.inferProviderId('https://api.deepseek.com'), 'deepseek');
+  assert.equal(P.inferProviderId('https://api.deepseek.com/'), 'deepseek');
+  assert.equal(P.inferProviderId('https://api.deepseek.com/v1'), 'deepseek');
+  assert.equal(P.inferProviderId('https://api.deepseek.com/v1/chat/completions'), 'deepseek');
+  assert.equal(P.inferProviderId('https://example.com/v1'), 'custom');
+  assert.equal(P.inferProviderId('https://api.openai.com/v2'), 'custom');
+  assert.equal(P.inferProviderId(''), 'custom');
+  assert.equal(P.inferProviderId('   '), 'custom');
+  assert.equal(P.inferProviderId(null), 'custom');
+  assert.equal(P.inferProviderId(42), 'custom');
+});
+
+test('config defaults derive from the openai preset', () => {
+  assert.equal(C.DEFAULT_PROVIDER_ID, 'openai');
+  assert.equal(C.DEFAULT_MODEL, 'gpt-5.4-mini');
+  assert.equal(C.DEFAULT_BASE_URL, 'https://api.openai.com/v1');
+  assert.equal(C.DEFAULT_BASE_URL, P.getProvider('openai').baseUrl);
+  assert.equal(C.DEFAULT_SETTINGS.provider, 'openai');
+  assert.equal(C.DEFAULT_SETTINGS.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(C.DEFAULT_SETTINGS.model, 'gpt-5.4-mini');
+});
+
+test('0.1.0 settings migrate by inferring provider from baseUrl and filling the default model', () => {
+  const kimi = C.normalizeSettings({ baseUrl: 'https://api.moonshot.cn/v1', model: '' });
+  assert.equal(kimi.provider, 'kimi');
+  assert.equal(kimi.baseUrl, 'https://api.moonshot.cn/v1');
+  assert.equal(kimi.model, 'kimi-k3.1-pro');
+  const deepseek = C.normalizeSettings({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-pro' });
+  assert.equal(deepseek.provider, 'deepseek');
+  assert.equal(deepseek.baseUrl, 'https://api.deepseek.com');
+  assert.equal(deepseek.model, 'deepseek-v4-pro');
+  const slash = C.normalizeSettings({ baseUrl: 'https://api.deepseek.com/', model: '  ' });
+  assert.equal(slash.provider, 'deepseek');
+  assert.equal(slash.model, 'deepseek-flash');
+  const explicit = C.normalizeSettings({ baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4' });
+  assert.equal(explicit.provider, 'openai');
+  assert.equal(explicit.model, 'gpt-5.4');
+  const legacyEmpty = C.normalizeSettings({ showScreenshotButtons: false });
+  assert.equal(legacyEmpty.provider, 'openai');
+  assert.equal(legacyEmpty.model, 'gpt-5.4-mini');
+  assert.equal(legacyEmpty.showFullscreenButton, false);
+});
+
+test('custom model on a preset provider is preserved across normalize and serialize', () => {
+  const migrated = C.normalizeSettings({ baseUrl: 'https://api.openai.com/v1', model: 'my-custom-model' });
+  assert.equal(migrated.provider, 'openai');
+  assert.equal(migrated.model, 'my-custom-model');
+  assert.equal(P.getModelInfo('openai', 'my-custom-model'), null);
+  assert.equal(P.modelSupportsVision('openai', 'my-custom-model'), null);
+  const roundTrip = C.normalizeSettings(C.serializeSettings(migrated));
+  assert.equal(roundTrip.provider, 'openai');
+  assert.equal(roundTrip.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(roundTrip.model, 'my-custom-model');
+  assert.deepEqual(C.serializeSettings(migrated), {
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'my-custom-model',
+    showFullscreenButton: true,
+    showRegionButton: true,
+    allowInsecureHttp: false,
+    orb: { side: 'right', ratio: 0.5 },
+  });
+});
+
+test('unknown base URL migrates to custom and keeps the model as written', () => {
+  const custom = C.normalizeSettings({ baseUrl: 'https://example.com/v1', model: 'm' });
+  assert.equal(custom.provider, 'custom');
+  assert.equal(custom.baseUrl, 'https://example.com/v1');
+  assert.equal(custom.model, 'm');
+  const emptyModel = C.normalizeSettings({ baseUrl: 'https://example.com/v1', model: '' });
+  assert.equal(emptyModel.provider, 'custom');
+  assert.equal(emptyModel.model, '');
+});
+
+test('selectProvider fills baseUrl and default model for presets without mutating input', () => {
+  const base = { ...C.DEFAULT_SETTINGS };
+  const toKimi = P.selectProvider(base, 'kimi');
+  assert.equal(toKimi.provider, 'kimi');
+  assert.equal(toKimi.baseUrl, 'https://api.moonshot.cn/v1');
+  assert.equal(toKimi.model, 'kimi-k3.1-pro');
+  assert.equal(base.provider, 'openai');
+  assert.equal(base.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(base.model, 'gpt-5.4-mini');
+  assert.equal(P.selectProvider(toKimi, 'deepseek').baseUrl, 'https://api.deepseek.com');
+  assert.equal(P.selectProvider(toKimi, 'deepseek').model, 'deepseek-flash');
+  assert.equal(P.selectProvider(toKimi, 'deepseek').provider, 'deepseek');
+  const back = P.selectProvider(toKimi, 'openai');
+  assert.equal(back.provider, 'openai');
+  assert.equal(back.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(back.model, 'gpt-5.4-mini');
+});
+
+test('selectProvider keeps baseUrl and model when switching to custom or unknown ids', () => {
+  const kimi = { ...C.DEFAULT_SETTINGS, provider: 'kimi', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3' };
+  const custom = P.selectProvider(kimi, 'custom');
+  assert.equal(custom.provider, 'custom');
+  assert.equal(custom.baseUrl, 'https://api.moonshot.cn/v1');
+  assert.equal(custom.model, 'kimi-k3');
+  const unknown = P.selectProvider(kimi, 'nope');
+  assert.equal(unknown.provider, 'custom');
+  assert.equal(unknown.baseUrl, 'https://api.moonshot.cn/v1');
+  assert.equal(unknown.model, 'kimi-k3');
+  assert.equal(kimi.provider, 'kimi');
+});
+
+test('selectModel updates only the model field', () => {
+  const base = { ...C.DEFAULT_SETTINGS };
+  const next = P.selectModel(base, ' gpt-5.4 ');
+  assert.equal(next.model, 'gpt-5.4');
+  assert.equal(next.provider, 'openai');
+  assert.equal(next.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(base.model, 'gpt-5.4-mini');
+  assert.equal(P.selectModel(base, 42).model, '');
+});
+
+test('applyAdvancedBaseUrl re-identifies preset providers and marks other URLs custom', () => {
+  const base = { ...C.DEFAULT_SETTINGS };
+  const kimi = P.applyAdvancedBaseUrl(base, 'https://api.moonshot.cn/v1/');
+  assert.equal(kimi.provider, 'kimi');
+  assert.equal(kimi.baseUrl, 'https://api.moonshot.cn/v1/');
+  assert.equal(kimi.model, 'gpt-5.4-mini');
+  const deepseekAlias = P.applyAdvancedBaseUrl(base, 'https://api.deepseek.com/v1');
+  assert.equal(deepseekAlias.provider, 'deepseek');
+  assert.equal(deepseekAlias.model, 'gpt-5.4-mini');
+  const proxy = P.applyAdvancedBaseUrl(kimi, '  https://my-proxy.example.com/v1  ');
+  assert.equal(proxy.provider, 'custom');
+  assert.equal(proxy.baseUrl, 'https://my-proxy.example.com/v1');
+  assert.equal(proxy.model, 'gpt-5.4-mini');
+  assert.equal(base.provider, 'openai');
+  const cleared = P.applyAdvancedBaseUrl(kimi, '   ');
+  assert.equal(cleared.baseUrl, '');
+  assert.equal(cleared.provider, 'kimi');
+  assert.equal(cleared.model, 'gpt-5.4-mini');
+  assert.equal(P.applyAdvancedBaseUrl(kimi, null).baseUrl, '');
+});
+
+test('advanced custom URL round-trips through save and normalize as custom', () => {
+  let s = P.applyAdvancedBaseUrl({ ...C.DEFAULT_SETTINGS }, 'https://my-proxy.example.com/v1');
+  s = C.normalizeSettings(C.serializeSettings(s));
+  assert.equal(s.provider, 'custom');
+  assert.equal(s.baseUrl, 'https://my-proxy.example.com/v1');
+  assert.equal(s.model, 'gpt-5.4-mini');
+});
+
+test('text-only model blocks attachments before sending but allows text-only chat', () => {
+  const blocked = P.checkModelAttachment({ provider: 'deepseek', model: 'deepseek-v4-pro', hasAttachment: true });
+  assert.equal(blocked.ok, false);
+  assert.ok(blocked.error.includes('仅支持文字'));
+  assert.ok(blocked.error.includes('截图'));
+  assert.ok(blocked.error.includes('DeepSeek V4 Pro'));
+  assert.ok(blocked.error.includes('deepseek-v4-pro'));
+  assert.ok(blocked.error.includes('纯文字'));
+  for (const input of [
+    { provider: 'deepseek', model: 'deepseek-v4-pro', hasAttachment: false },
+    { provider: 'deepseek', model: 'deepseek-v4-pro' },
+    { provider: 'deepseek', model: 'deepseek-flash', hasAttachment: true },
+    { provider: 'openai', model: 'gpt-5.4-mini', hasAttachment: true },
+    { provider: 'openai', model: 'gpt-5.4', hasAttachment: true },
+    { provider: 'kimi', model: 'kimi-k3', hasAttachment: true },
+    { provider: 'custom', model: 'deepseek-v4-pro', hasAttachment: true },
+    { provider: 'custom', model: '', hasAttachment: true },
+    { provider: 'deepseek', model: 'my-custom-model', hasAttachment: true },
+    { provider: 'openai', model: 'deepseek-v4-pro', hasAttachment: true },
+    { provider: 'deepseek', model: 'DEEPSEEK-V4-PRO', hasAttachment: true },
+  ]) {
+    const verdict = P.checkModelAttachment(input);
+    assert.equal(verdict.ok, true, JSON.stringify(input));
+    assert.equal(verdict.error, '');
+  }
+  assert.equal(P.checkModelAttachment().ok, true);
+});
+
+test('provider settings never serialize secrets', () => {
+  const out = C.serializeSettings({
+    provider: 'kimi',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    model: 'kimi-k3.1-pro',
+    apiKey: 'sk-kimi-secret-1234567890',
+    secret: 'top-secret-value',
+    token: 'tok-value',
+    authorization: 'Bearer zzz',
+    key: 'plain-key',
+  });
+  assert.equal(out.provider, 'kimi');
+  assert.equal(out.baseUrl, 'https://api.moonshot.cn/v1');
+  assert.equal(out.model, 'kimi-k3.1-pro');
+  assert.equal(P.getModelInfo(out.provider, out.model).id, 'kimi-k3.1-pro');
+  const json = JSON.stringify(out);
+  for (const leak of ['sk-kimi-secret', 'Bearer', 'authorization', 'apiKey', 'token', 'secret', 'plain-key']) {
+    assert.equal(json.includes(leak), false, `leaked ${leak}`);
+  }
 });
