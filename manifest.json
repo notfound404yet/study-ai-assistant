@@ -1,7 +1,7 @@
 {
   "id": "study-ai-assistant",
   "name": "Study AI Assistant",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "minAppVersion": "1.11.4",
   "description": "悬浮球 AI 助手：在笔记阅读界面呼出对话面板，支持全屏/框选页面截图提问（SnapDOM 单一渲染路径）、Markdown 回答渲染、输入区置顶、回车发送、面板内侧边缘全程跟手滑动与快速轻扫收起并完整滑出。内置 OpenAI / Kimi / DeepSeek 厂商预设，也兼容自定义 OpenAI 格式接口。API Key 保存在系统安全存储，不写入 data.json。",
   "author": "local",

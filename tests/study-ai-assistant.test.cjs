@@ -1453,13 +1453,15 @@ test('buildSnapdomOptions configures the viewport SnapDOM capture', () => {
     scale: 2,
     backgroundColor: 'rgb(250, 250, 250)',
     ignoreRoot,
+    clip: { left: 12, top: 34, width: 800, height: 600 },
   });
   assert.equal(opts.engine, 'svg');
-  assert.equal(opts.clip, 'viewport');
+  assert.deepEqual(opts.clip, { x: 12, y: 34, width: 800, height: 600 });
+  assert.notEqual(opts.clip, 'viewport');
   assert.equal(opts.dpr, 2);
   assert.equal(opts.backgroundColor, 'rgb(250, 250, 250)');
   assert.equal(opts.excludeMode, 'remove');
-  assert.equal(opts.fast, 'auto');
+  assert.equal(opts.fast, true);
   assert.equal(opts.compress, true);
   assert.equal(opts.embedFonts, 'auto');
   assert.equal(opts.cache, 'soft');
@@ -1483,9 +1485,16 @@ test('buildSnapdomOptions configures the viewport SnapDOM capture', () => {
   const noRoot = K.buildSnapdomOptions(null);
   assert.equal(noRoot.dpr, 1);
   assert.equal(noRoot.backgroundColor, '#ffffff');
+  assert.equal(noRoot.fast, true);
+  assert.deepEqual(noRoot.clip, { x: 0, y: 0, width: 0, height: 0 });
   assert.deepEqual(noRoot.exclude, ['[data-saia-root]']);
   assert.equal(K.buildSnapdomOptions({ scale: -3 }).dpr, 1);
   assert.equal(K.buildSnapdomOptions({ scale: 0.75 }).dpr, 0.75);
+
+  const xy = K.buildSnapdomOptions({ clip: { x: 5, y: 6, width: 700.9, height: 500.2 } });
+  assert.deepEqual(xy.clip, { x: 5, y: 6, width: 700, height: 500 });
+  const rect = K.buildSnapdomOptions({ clip: { left: 50, top: 30, width: 640, height: 480 } });
+  assert.deepEqual(rect.clip, { x: 50, y: 30, width: 640, height: 480 });
 });
 
 test('mapSnapdomWarnings maps codes to static safe details and counts duplicates', () => {
@@ -1564,12 +1573,12 @@ test('captureViewport renders once through SnapDOM, excludes the assistant root 
   assert.equal(calls[0].el, env.doc.body);
   const opts = calls[0].options;
   assert.equal(opts.engine, 'svg');
-  assert.equal(opts.clip, 'viewport');
+  assert.deepEqual(opts.clip, { x: 0, y: 0, width: 1000, height: 800 });
   assert.equal(opts.dpr, G.computeCaptureScale(1000, 800, 1));
   assert.equal(opts.dpr, 1);
   assert.equal(opts.backgroundColor, 'rgb(255, 255, 255)');
   assert.equal(opts.excludeMode, 'remove');
-  assert.equal(opts.fast, 'auto');
+  assert.equal(opts.fast, true);
   assert.equal(opts.compress, true);
   assert.equal(opts.embedFonts, 'auto');
   assert.equal(opts.cache, 'soft');
@@ -1788,4 +1797,339 @@ test('capture canvas helpers validate and crop captures', () => {
   assert.equal(K.isValidCaptureDataUrl('https://example.com/a.png'), false);
   assert.equal(typeof K.cropCaptureCanvas, 'function');
   assert.equal(typeof K.canvasToPngDataUrl, 'function');
+});
+
+/* ================= 0.5.1: blank raster retry and explicit clip ================= */
+
+function fakePixelCanvas(fill) {
+  const canvas = { width: 100, height: 80, encodeCalls: 0 };
+  const colorAt = typeof fill === 'function' ? fill : () => fill;
+  canvas.getContext = (kind) => {
+    if (kind !== '2d') return null;
+    return {
+      getImageData(sx, sy, sw, sh) {
+        const w = Math.max(0, Math.round(sw));
+        const h = Math.max(0, Math.round(sh));
+        const data = new Uint8ClampedArray(w * h * 4);
+        for (let y = 0; y < h; y += 1) {
+          for (let x = 0; x < w; x += 1) {
+            const px = colorAt(sx + x, sy + y);
+            const i = (y * w + x) * 4;
+            data[i] = px[0];
+            data[i + 1] = px[1];
+            data[i + 2] = px[2];
+            data[i + 3] = px.length > 3 ? px[3] : 255;
+          }
+        }
+        return { width: w, height: h, data };
+      },
+    };
+  };
+  canvas.toDataURL = () => {
+    canvas.encodeCalls += 1;
+    return 'data:image/png;base64,QUJD';
+  };
+  return canvas;
+}
+
+function fakeSequenceSnapdomResult(canvases, warnings = []) {
+  const result = {
+    warnings,
+    toCanvasCalls: 0,
+    toCanvas() {
+      result.toCanvasCalls += 1;
+      const idx = Math.min(result.toCanvasCalls - 1, canvases.length - 1);
+      return Promise.resolve(canvases[idx]);
+    },
+  };
+  return result;
+}
+
+function fakeContentDoc() {
+  return {
+    body: {
+      nodeName: 'BODY',
+      nodeType: 1,
+      tagName: 'BODY',
+      childNodes: [{ nodeType: 3, nodeValue: '笔记正文' }],
+    },
+    documentElement: { clientWidth: 1000, clientHeight: 800 },
+    querySelectorAll: () => [],
+  };
+}
+
+function fakeRafWin(base) {
+  const state = { calls: 0 };
+  const win = {
+    ...base,
+    requestAnimationFrame(cb) {
+      state.calls += 1;
+      cb(state.calls * 16);
+      return state.calls;
+    },
+  };
+  return { win, state };
+}
+
+test('captureViewport passes an explicit page-coordinate clip rect and fast:true even when scrolled', async () => {
+  const env = fakeCaptureEnv();
+  const viewRect = { left: 50, top: 30, width: 800, height: 600 };
+  let seen = null;
+  const canvas = fakeCanvas();
+  const result = await K.captureViewport({
+    win: { ...env.win, scrollX: 200, scrollY: 400 },
+    doc: env.doc,
+    viewRect,
+    snapdomImpl: (el, options) => {
+      seen = options;
+      return Promise.resolve(fakeSnapdomResult(canvas));
+    },
+  });
+  assert.deepEqual(seen.clip, { x: 50, y: 30, width: 800, height: 600 });
+  assert.equal(seen.fast, true);
+  assert.equal(seen.clip === 'viewport', false);
+  assert.deepEqual(result.viewRect, { left: 50, top: 30, width: 800, height: 600 });
+});
+
+test('hasVisibleCaptureContent detects visible text, images and canvases and skips hidden or assistant nodes', () => {
+  assert.equal(K.hasVisibleCaptureContent(null), false);
+  assert.equal(K.hasVisibleCaptureContent({ body: null }), false);
+  assert.equal(K.hasVisibleCaptureContent({ body: { nodeName: 'BODY' } }), false);
+  assert.equal(K.hasVisibleCaptureContent({
+    body: { nodeName: 'BODY', childNodes: [{ nodeType: 3, nodeValue: '   \n\t ' }] },
+  }), false);
+  assert.equal(K.hasVisibleCaptureContent(fakeContentDoc()), true);
+
+  const imgDoc = (img) => ({ body: { nodeName: 'BODY', nodeType: 1, childNodes: [img] } });
+  assert.equal(K.hasVisibleCaptureContent(imgDoc({ nodeType: 1, tagName: 'IMG', src: 'cover.png' })), true);
+  assert.equal(K.hasVisibleCaptureContent(imgDoc({ nodeType: 1, tagName: 'IMG', naturalWidth: 10, naturalHeight: 10 })), true);
+  assert.equal(K.hasVisibleCaptureContent(imgDoc({ nodeType: 1, tagName: 'IMG' })), false);
+  assert.equal(K.hasVisibleCaptureContent(imgDoc({ nodeType: 1, tagName: 'CANVAS', width: 32, height: 32 })), true);
+  assert.equal(K.hasVisibleCaptureContent(imgDoc({ nodeType: 1, tagName: 'CANVAS', width: 0, height: 0 })), false);
+
+  const styleText = { nodeType: 1, tagName: 'STYLE', childNodes: [{ nodeType: 3, nodeValue: 'body{color:red}' }] };
+  assert.equal(K.hasVisibleCaptureContent(imgDoc(styleText)), false);
+
+  const assistantNode = {
+    nodeType: 1,
+    tagName: 'DIV',
+    hasAttribute: (name) => name === 'data-saia-root',
+    childNodes: [{ nodeType: 3, nodeValue: '助手面板文字' }],
+  };
+  assert.equal(K.hasVisibleCaptureContent(imgDoc(assistantNode)), false);
+
+  const hiddenNode = {
+    nodeType: 1,
+    tagName: 'DIV',
+    hasAttribute: (name) => name === 'hidden',
+    childNodes: [{ nodeType: 3, nodeValue: '隐藏文字' }],
+  };
+  assert.equal(K.hasVisibleCaptureContent(imgDoc(hiddenNode)), false);
+
+  const hiddenByStyle = {
+    nodeType: 1,
+    tagName: 'DIV',
+    style: { display: 'none' },
+    childNodes: [{ nodeType: 3, nodeValue: '隐藏文字' }],
+  };
+  assert.equal(K.hasVisibleCaptureContent(imgDoc(hiddenByStyle)), false);
+
+  const hiddenByLayout = {
+    nodeType: 1,
+    tagName: 'DIV',
+    getClientRects: () => [],
+    ownerDocument: { defaultView: { getComputedStyle: () => ({ display: 'none', visibility: 'visible' }) } },
+    childNodes: [{ nodeType: 3, nodeValue: '隐藏文字' }],
+  };
+  assert.equal(K.hasVisibleCaptureContent(imgDoc(hiddenByLayout)), false);
+});
+
+test('isLikelyBlankCanvas flags uniform or transparent images and accepts content or read failures', () => {
+  assert.equal(K.isLikelyBlankCanvas(fakePixelCanvas([255, 255, 255, 255])), true);
+  assert.equal(K.isLikelyBlankCanvas(fakePixelCanvas([0, 0, 0, 0])), true);
+  assert.equal(K.isLikelyBlankCanvas(fakePixelCanvas((x, y) => (x + y) % 2 ? [252, 252, 252, 255] : [255, 255, 255, 255])), true);
+  assert.equal(K.isLikelyBlankCanvas(fakePixelCanvas((x) => (x >= 50 ? [0, 0, 0, 255] : [255, 255, 255, 255]))), false);
+  assert.equal(K.isLikelyBlankCanvas(fakePixelCanvas((x, y) => (x === 52 && y === 41 ? [0, 0, 0, 255] : [255, 255, 255, 255]))), false);
+
+  assert.equal(K.isLikelyBlankCanvas(fakeCanvas()), false);
+  assert.equal(K.isLikelyBlankCanvas({ width: 0, height: 0 }), false);
+  assert.equal(K.isLikelyBlankCanvas(null), false);
+
+  const noCtx = { width: 10, height: 10, getContext: () => null };
+  assert.equal(K.isLikelyBlankCanvas(noCtx), false);
+
+  const tainted = {
+    width: 10,
+    height: 10,
+    getContext: () => ({
+      getImageData() {
+        throw new Error('SecurityError: The canvas is tainted');
+      },
+    }),
+  };
+  assert.equal(K.isLikelyBlankCanvas(tainted), false);
+
+  const badData = {
+    width: 10,
+    height: 10,
+    getContext: () => ({ getImageData: () => ({ width: 10, height: 10, data: null }) }),
+  };
+  assert.equal(K.isLikelyBlankCanvas(badData), false);
+});
+
+test('captureViewport retries once on the same SnapDOM result when the first raster is blank', async () => {
+  const env = fakeCaptureEnv();
+  const { win, state } = fakeRafWin(env.win);
+  const doc = fakeContentDoc();
+  const first = fakePixelCanvas([255, 255, 255, 255]);
+  const second = fakePixelCanvas((x, y) => (x >= 50 && y >= 40 ? [0, 0, 0, 255] : [255, 255, 255, 255]));
+  const fake = fakeSequenceSnapdomResult([first, second]);
+  const calls = [];
+  const result = await K.captureViewport({
+    win,
+    doc,
+    viewRect: env.viewRect,
+    snapdomImpl: (el, options) => {
+      calls.push({ el, options });
+      return Promise.resolve(fake);
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].el, doc.body);
+  assert.equal(fake.toCanvasCalls, 2);
+  assert.equal(state.calls, 2);
+  assert.equal(first.encodeCalls, 0);
+  assert.equal(second.encodeCalls, 1);
+  assert.equal(result.canvas, second);
+  assert.equal(result.dataUrl, 'data:image/png;base64,QUJD');
+  assert.equal(result.limitations.length, 1);
+  assert.equal(result.limitations[0].detail, '首次栅格化为空，已重试');
+  assert.equal(result.limitations[0].count, 1);
+  const text = K.describeLimitations(result.limitations);
+  assert.ok(text.includes('首次栅格化为空，已重试'));
+  assert.ok(text.startsWith('页面渲染截图与系统截屏可能不同：'));
+});
+
+test('captureViewport fails with a clear error when both raster attempts are blank', async () => {
+  const env = fakeCaptureEnv();
+  const { win, state } = fakeRafWin(env.win);
+  const doc = fakeContentDoc();
+  const first = fakePixelCanvas([255, 255, 255, 255]);
+  const second = fakePixelCanvas([255, 255, 255, 255]);
+  const fake = fakeSequenceSnapdomResult([first, second]);
+  let snapCalls = 0;
+  await assert.rejects(
+    () => K.captureViewport({
+      win,
+      doc,
+      viewRect: env.viewRect,
+      snapdomImpl: () => {
+        snapCalls += 1;
+        return Promise.resolve(fake);
+      },
+    }),
+    /截图失败：截图引擎返回空白图像，请重试/,
+  );
+  assert.equal(snapCalls, 1);
+  assert.equal(fake.toCanvasCalls, 2);
+  assert.equal(state.calls, 2);
+  assert.equal(first.encodeCalls, 0);
+  assert.equal(second.encodeCalls, 0);
+});
+
+test('captureViewport accepts a blank canvas when the page has no visible content', async () => {
+  const env = fakeCaptureEnv();
+  const { win, state } = fakeRafWin(env.win);
+  const blank = fakePixelCanvas([255, 255, 255, 255]);
+  const fake = fakeSequenceSnapdomResult([blank]);
+  const result = await K.captureViewport({
+    win,
+    doc: env.doc,
+    viewRect: env.viewRect,
+    snapdomImpl: () => Promise.resolve(fake),
+  });
+  assert.equal(fake.toCanvasCalls, 1);
+  assert.equal(state.calls, 0);
+  assert.equal(blank.encodeCalls, 1);
+  assert.equal(result.canvas, blank);
+  assert.deepEqual(result.limitations, []);
+});
+
+test('captureViewport does not treat security-blocked pixel reads as blank', async () => {
+  const env = fakeCaptureEnv();
+  const { win, state } = fakeRafWin(env.win);
+  const doc = fakeContentDoc();
+  const blocked = {
+    width: 100,
+    height: 80,
+    encodeCalls: 0,
+    getContext: () => ({
+      getImageData() {
+        throw new Error('SecurityError: Tainted canvases may not be exported');
+      },
+    }),
+    toDataURL() {
+      this.encodeCalls += 1;
+      return 'data:image/png;base64,QUJD';
+    },
+  };
+  const fake = fakeSequenceSnapdomResult([blocked]);
+  const result = await K.captureViewport({
+    win,
+    doc,
+    viewRect: env.viewRect,
+    snapdomImpl: () => Promise.resolve(fake),
+  });
+  assert.equal(fake.toCanvasCalls, 1);
+  assert.equal(state.calls, 0);
+  assert.equal(blocked.encodeCalls, 1);
+  assert.equal(result.canvas, blocked);
+  assert.deepEqual(result.limitations, []);
+});
+
+test('captureViewport reports an invalid retry canvas without encoding', async () => {
+  const env = fakeCaptureEnv();
+  const { win } = fakeRafWin(env.win);
+  const doc = fakeContentDoc();
+  const first = fakePixelCanvas([255, 255, 255, 255]);
+  const empty = fakePixelCanvas([255, 255, 255, 255]);
+  empty.width = 0;
+  empty.height = 0;
+  const fake = fakeSequenceSnapdomResult([first, empty]);
+  await assert.rejects(
+    () => K.captureViewport({
+      win,
+      doc,
+      viewRect: env.viewRect,
+      snapdomImpl: () => Promise.resolve(fake),
+    }),
+    /截图失败：未生成有效的图像/,
+  );
+  assert.equal(fake.toCanvasCalls, 2);
+  assert.equal(first.encodeCalls, 0);
+  assert.equal(empty.encodeCalls, 0);
+});
+
+test('mapSnapdomWarnings shows safe unknown codes but hides sensitive ones', () => {
+  const shown = K.mapSnapdomWarnings([{ code: 'weird-code', message: 'https://secret.example/token=sk-secret-123456' }]);
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].type, 'weird-code');
+  assert.ok(shown[0].detail.includes('weird-code'));
+  assert.ok(shown[0].detail.startsWith('部分页面效果未能完全还原'));
+  const shownJson = JSON.stringify(shown);
+  for (const bad of ['http', 'secret', 'token', 'sk-']) assert.equal(shownJson.includes(bad), false);
+
+  const sensitive = K.mapSnapdomWarnings([{ code: 'sk-secret-123456', message: 'x' }]);
+  assert.equal(sensitive.length, 1);
+  assert.equal(sensitive[0].type, 'render-warning');
+  assert.equal(sensitive[0].detail, '部分页面效果未能完全还原');
+  assert.equal(JSON.stringify(sensitive).includes('sk-secret-123456'), false);
+
+  const urlCode = K.mapSnapdomWarnings([{ code: 'https://secret.example/x', message: 'x' }]);
+  assert.equal(urlCode[0].type, 'render-warning');
+  assert.equal(JSON.stringify(urlCode).includes('secret'), false);
+
+  const known = K.mapSnapdomWarnings([{ code: 'image-fallback' }]);
+  assert.equal(known[0].type, 'image-fallback');
+  assert.equal(known[0].detail.includes('image-fallback'), false);
 });
