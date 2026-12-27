@@ -6,6 +6,7 @@ import {
   inferProviderId,
   isKnownProviderId,
 } from './providers.mjs';
+import { DEFAULT_CAPTURE_QUALITY, normalizeCaptureQuality } from './geometry.mjs';
 
 export const PLUGIN_ID = 'study-ai-assistant';
 export const SECRET_ID = 'study-ai-assistant-api-key';
@@ -20,6 +21,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   showFullscreenButton: true,
   showRegionButton: true,
   allowInsecureHttp: false,
+  captureQuality: DEFAULT_CAPTURE_QUALITY,
   orb: Object.freeze({ side: 'right', ratio: 0.5 }),
 });
 
@@ -51,6 +53,7 @@ export function normalizeSettings(raw) {
     showFullscreenButton: typeof r.showFullscreenButton === 'boolean' ? r.showFullscreenButton : !legacyButtonsOff,
     showRegionButton: typeof r.showRegionButton === 'boolean' ? r.showRegionButton : !legacyButtonsOff,
     allowInsecureHttp: r.allowInsecureHttp === true,
+    captureQuality: normalizeCaptureQuality(r.captureQuality),
     orb: { side, ratio },
   };
 }
@@ -64,6 +67,7 @@ export function serializeSettings(settings) {
     showFullscreenButton: s.showFullscreenButton,
     showRegionButton: s.showRegionButton,
     allowInsecureHttp: s.allowInsecureHttp,
+    captureQuality: s.captureQuality,
     orb: { side: s.orb.side, ratio: s.orb.ratio },
   };
 }

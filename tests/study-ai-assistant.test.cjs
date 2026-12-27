@@ -12,6 +12,7 @@ let P;
 let S;
 let K;
 let I;
+let D;
 
 before(async () => {
   G = await import('../src/geometry.mjs');
@@ -21,6 +22,7 @@ before(async () => {
   S = await import('../src/swipe.mjs');
   K = await import('../src/capture.mjs');
   I = await import('../src/import.mjs');
+  D = await import('../src/dom.mjs');
 });
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected ${a} ≈ ${b}`);
@@ -379,7 +381,7 @@ test('screenshot button toggles migrate legacy showScreenshotButtons data', () =
   assert.equal(nonBoolean.showFullscreenButton, true);
   assert.equal(nonBoolean.showRegionButton, true);
   const serialized = C.serializeSettings({ showScreenshotButtons: false });
-  assert.deepEqual(Object.keys(serialized).sort(), ['allowInsecureHttp', 'baseUrl', 'model', 'orb', 'provider', 'showFullscreenButton', 'showRegionButton']);
+  assert.deepEqual(Object.keys(serialized).sort(), ['allowInsecureHttp', 'baseUrl', 'captureQuality', 'model', 'orb', 'provider', 'showFullscreenButton', 'showRegionButton']);
   assert.equal(serialized.showFullscreenButton, false);
   assert.equal(serialized.showRegionButton, false);
   assert.equal('showScreenshotButtons' in serialized, false);
@@ -398,7 +400,7 @@ test('serializeSettings whitelists non-secret fields only', () => {
     token: 'z',
     orb: { side: 'left', ratio: 0.25, extra: 1 },
   });
-  assert.deepEqual(Object.keys(out).sort(), ['allowInsecureHttp', 'baseUrl', 'model', 'orb', 'provider', 'showFullscreenButton', 'showRegionButton']);
+  assert.deepEqual(Object.keys(out).sort(), ['allowInsecureHttp', 'baseUrl', 'captureQuality', 'model', 'orb', 'provider', 'showFullscreenButton', 'showRegionButton']);
   assert.deepEqual(Object.keys(out.orb).sort(), ['ratio', 'side']);
   const json = JSON.stringify(out);
   for (const leak of ['sk-1234567890abcdef', 'Bearer', 'authorization', 'apiKey', 'token', 'secret']) {
@@ -911,6 +913,7 @@ test('custom model on a preset provider is preserved across normalize and serial
     showFullscreenButton: true,
     showRegionButton: true,
     allowInsecureHttp: false,
+    captureQuality: 'fast',
     orb: { side: 'right', ratio: 0.5 },
   });
 });
@@ -2684,7 +2687,7 @@ test('plugin exposes importImageFromFile and guards stale imports', () => {
   assert.match(src, /import \{ importImageFile \} from '\.\/import\.mjs'/);
   assert.match(src, /async importImageFromFile\(file\)/);
   assert.match(src, /_importSeq/);
-  assert.match(src, /attachment = await importImageFile\(file, \{ doc \}\)/);
+  assert.match(src, /attachment = await importImageFile\(file, \{ doc, limits \}\)/);
   assert.match(src, /this\.pendingAttachment = attachment;/);
   assert.match(src, /startsWith\('导入失败'\)/);
   const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
@@ -2697,4 +2700,428 @@ test('request timeout constant stays unchanged at 120 seconds', () => {
   assert.match(src, /export const REQUEST_TIMEOUT_MS = 120000;/);
   const pluginSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'plugin.mjs'), 'utf8');
   assert.match(pluginSrc, /请求超时（120 秒）/);
+});
+
+/* ================= 0.7.0: capture quality, flicker fixes ================= */
+
+test('capture quality defaults to fast and normalizes unknown values', () => {
+  assert.equal(G.DEFAULT_CAPTURE_QUALITY, 'fast');
+  assert.deepEqual([...G.CAPTURE_QUALITIES].sort(), ['fast', 'original']);
+  assert.equal(G.normalizeCaptureQuality('fast'), 'fast');
+  assert.equal(G.normalizeCaptureQuality('original'), 'original');
+  for (const bad of ['high', 'ORIGINAL', 1, true, null, undefined, {}, []]) {
+    assert.equal(G.normalizeCaptureQuality(bad), 'fast', `bad value ${String(bad)}`);
+  }
+});
+
+test('settings captureQuality migrates to fast and round-trips original', () => {
+  assert.equal(C.DEFAULT_SETTINGS.captureQuality, 'fast');
+  assert.equal(C.normalizeSettings(null).captureQuality, 'fast');
+  assert.equal(C.normalizeSettings({ showScreenshotButtons: false }).captureQuality, 'fast');
+  const orig = C.normalizeSettings({ captureQuality: 'original' });
+  assert.equal(orig.captureQuality, 'original');
+  const serialized = C.serializeSettings(orig);
+  assert.equal(serialized.captureQuality, 'original');
+  assert.equal(C.normalizeSettings(serialized).captureQuality, 'original');
+  for (const bad of ['high', 1, true, null, undefined, {}]) {
+    assert.equal(C.normalizeSettings({ captureQuality: bad }).captureQuality, 'fast');
+  }
+  const whitelisted = C.serializeSettings({ ...C.DEFAULT_SETTINGS, captureQuality: 'original', apiKey: 'sk-secret-value' });
+  assert.equal(whitelisted.captureQuality, 'original');
+  assert.equal(JSON.stringify(whitelisted).includes('sk-secret-value'), false);
+  assert.equal('apiKey' in whitelisted, false);
+});
+
+test('computeCaptureQualityScale keeps fast limits and uses the real device pixel ratio for original', () => {
+  assert.equal(G.computeCaptureScale(2732, 2048, 2), 0.89);
+  assert.equal(G.computeCaptureQualityScale(2732, 2048, 2, 'fast'), G.computeCaptureScale(2732, 2048, 2));
+  assert.equal(G.computeCaptureQualityScale(2732, 2048, 2, 'original'), 2);
+  assert.equal(G.computeCaptureQualityScale(2732, 2048, 3, 'original'), 3);
+  assert.equal(G.computeCaptureQualityScale(2732, 2048, 2.5, 'original'), 2.5);
+  assert.equal(G.computeCaptureQualityScale(2732, 2048, 2, 'bogus'), G.computeCaptureScale(2732, 2048, 2));
+  assert.equal(G.computeCaptureQualityScale(2732, 2048, 2), G.computeCaptureScale(2732, 2048, 2));
+  for (const bad of [NaN, Infinity, 0, -2, '2', null, undefined]) {
+    assert.equal(G.computeCaptureQualityScale(2732, 2048, bad, 'original'), 1);
+  }
+  assert.equal(G.CAPTURE_LIMITS.maxSide, 2560);
+  assert.equal(G.CAPTURE_LIMITS.maxPixels, 4500000);
+});
+
+test('captureViewport applies original quality dpr and leaves fast mode capped', async () => {
+  const env = fakeCaptureEnv();
+  const bigView = { left: 0, top: 0, width: 2732, height: 2048 };
+  const run = async (extra) => {
+    const calls = [];
+    const canvas = fakeCanvas();
+    const fake = fakeSnapdomResult(canvas);
+    const result = await K.captureViewport({
+      ...env,
+      win: { ...env.win, devicePixelRatio: 2 },
+      viewRect: bigView,
+      ...extra,
+      snapdomImpl: (el, options) => {
+        calls.push({ el, options });
+        return Promise.resolve(fake);
+      },
+    });
+    return { calls, canvas, fake, result };
+  };
+  const fast = await run({ quality: 'fast' });
+  assert.equal(fast.calls.length, 1);
+  assert.equal(fast.calls[0].options.dpr, G.computeCaptureScale(2732, 2048, 2));
+  assert.ok(fast.calls[0].options.dpr < 2);
+  assert.equal(fast.result.scale, fast.calls[0].options.dpr);
+  assert.equal(fast.result.quality, 'fast');
+  assert.equal(fast.fake.toCanvasCalls, 1);
+  assert.equal(fast.canvas.encodeCalls, 1);
+  const dflt = await run({});
+  assert.equal(dflt.calls[0].options.dpr, fast.calls[0].options.dpr);
+  const bogus = await run({ quality: 'bogus' });
+  assert.equal(bogus.calls[0].options.dpr, fast.calls[0].options.dpr);
+  const orig = await run({ quality: 'original' });
+  assert.equal(orig.calls[0].options.dpr, 2);
+  assert.equal(orig.result.scale, 2);
+  assert.equal(orig.result.quality, 'original');
+  assert.equal(orig.calls.length, 1);
+  assert.equal(orig.fake.toCanvasCalls, 1);
+  assert.equal(orig.canvas.encodeCalls, 1);
+});
+
+test('captureVisibleRoot captures once without hiding the assistant root or waiting for frames', async () => {
+  const env = fakeCaptureEnv();
+  const classCalls = [];
+  const rootEl = {
+    nodeName: 'DIV',
+    contains: () => false,
+    classList: {
+      add(...names) { classCalls.push(['add', ...names]); },
+      remove(...names) { classCalls.push(['remove', ...names]); },
+    },
+  };
+  let rafCalls = 0;
+  let cafCalls = 0;
+  const calls = [];
+  const canvas = fakeCanvas();
+  const fake = fakeSnapdomResult(canvas);
+  const win = {
+    ...env.win,
+    devicePixelRatio: 2,
+    scrollX: 10,
+    scrollY: 20,
+    visualViewport: { offsetLeft: 5, offsetTop: 7, width: 2732, height: 2048 },
+    requestAnimationFrame: () => { rafCalls += 1; return 1; },
+    cancelAnimationFrame: () => { cafCalls += 1; },
+  };
+  const result = await K.captureVisibleRoot({
+    rootEl,
+    win,
+    doc: env.doc,
+    quality: 'original',
+    snapdomImpl: (el, options) => {
+      calls.push({ el, options });
+      return Promise.resolve(fake);
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].el, env.doc.body);
+  assert.equal(fake.toCanvasCalls, 1);
+  assert.equal(canvas.encodeCalls, 1);
+  assert.deepEqual(classCalls, []);
+  assert.equal(rafCalls, 0);
+  assert.equal(cafCalls, 0);
+  assert.equal(calls[0].options.dpr, 2);
+  assert.equal(calls[0].options.exclude[0], '[data-saia-root]');
+  assert.equal(calls[0].options.exclude[1](rootEl), true);
+  assert.equal(result.scale, 2);
+  assert.equal(result.quality, 'original');
+  assert.deepEqual(result.viewRect, { left: 15, top: 27, width: 2732, height: 2048 });
+
+  const fastCanvas = fakeCanvas();
+  const fastFake = fakeSnapdomResult(fastCanvas);
+  let fastDpr = null;
+  await K.captureVisibleRoot({
+    rootEl: { ...rootEl, classList: { add() {}, remove() {} } },
+    win: { ...win, innerWidth: 2732, innerHeight: 2048, visualViewport: undefined },
+    doc: env.doc,
+    quality: 'fast',
+    snapdomImpl: (el, options) => {
+      fastDpr = options.dpr;
+      return Promise.resolve(fastFake);
+    },
+  });
+  assert.equal(fastDpr, G.computeCaptureScale(2732, 2048, 2));
+  assert.ok(fastDpr < 2);
+  assert.equal(fastCanvas.encodeCalls, 1);
+});
+
+test('computeImportedSize keeps full pixels when limits is false', () => {
+  assert.deepEqual(I.computeImportedSize(4000, 3000, false), { width: 4000, height: 3000, scaled: false });
+  assert.deepEqual(I.computeImportedSize(800, 600, false), { width: 800, height: 600, scaled: false });
+  assert.deepEqual(I.computeImportedSize(3000, 1000, false), { width: 3000, height: 1000, scaled: false });
+  assert.deepEqual(I.computeImportedSize(0, 100, false), { width: 0, height: 0, scaled: false });
+  assert.deepEqual(I.computeImportedSize(-5, 100, false), { width: 0, height: 0, scaled: false });
+  assert.deepEqual(I.computeImportedSize(NaN, 100, false), { width: 0, height: 0, scaled: false });
+  assert.deepEqual(I.computeImportedSize(4000, 3000), { width: 2449, height: 1837, scaled: true });
+});
+
+test('importImageFile keeps original dimensions when limits is false', async () => {
+  const file = { type: 'image/jpeg', size: 6 * 1024 * 1024 };
+  const reader = fakeFileReader('data:image/jpeg;base64,QUJD');
+  const image = fakeImage({ width: 4000, height: 3000 });
+  const env = fakeImportDoc();
+  const attachment = await I.importImageFile(file, {
+    FileReaderImpl: reader.FR,
+    ImageImpl: image.Img,
+    doc: env.doc,
+    limits: false,
+  });
+  assert.deepEqual(attachment, {
+    dataUrl: 'data:image/jpeg;base64,QUJD',
+    width: 4000,
+    height: 3000,
+    kind: 'import',
+    label: '导入图片',
+  });
+  assert.equal(env.canvas.width, 4000);
+  assert.equal(env.canvas.height, 3000);
+  assert.deepEqual(env.state.drawCalls[0].slice(1), [0, 0, 4000, 3000]);
+  assert.deepEqual(env.state.encodeArgs, [['image/jpeg', 0.92]]);
+});
+
+test('importImageFile still shrinks with default limits', async () => {
+  const file = { type: 'image/png', size: 5 * 1024 * 1024 };
+  const reader = fakeFileReader('data:image/png;base64,QUJD');
+  const image = fakeImage({ width: 4000, height: 3000 });
+  const env = fakeImportDoc();
+  const attachment = await I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: image.Img, doc: env.doc });
+  assert.equal(attachment.width, 2449);
+  assert.equal(attachment.height, 1837);
+  assert.equal(env.canvas.width, 2449);
+  assert.equal(env.canvas.height, 1837);
+  assert.deepEqual(env.state.drawCalls[0].slice(1), [0, 0, 2449, 1837]);
+});
+
+function fakeBackdropImage(opts = {}) {
+  const state = {
+    constructed: 0,
+    sources: [],
+    instances: [],
+    decodeCalls: 0,
+    autoLoad: opts.autoLoad !== false,
+    withDecode: !!opts.withDecode,
+    decodeOutcome: opts.decodeOutcome || 'hold',
+    width: opts.width === undefined ? 100 : opts.width,
+    height: opts.height === undefined ? 80 : opts.height,
+    settleDecode: null,
+  };
+  class Img {
+    constructor() {
+      state.constructed += 1;
+      state.instances.push(this);
+      this.onload = null;
+      this.onerror = null;
+      this.complete = false;
+      this.naturalWidth = 0;
+      this.naturalHeight = 0;
+      this.width = 0;
+      this.height = 0;
+      if (state.withDecode) {
+        this.decode = () => {
+          state.decodeCalls += 1;
+          return new Promise((resolve, reject) => {
+            state.settleDecode = (ok = true) => {
+              if (ok) {
+                this.naturalWidth = state.width;
+                this.naturalHeight = state.height;
+                resolve();
+              } else {
+                reject(new Error('decode failed'));
+              }
+            };
+            if (state.decodeOutcome === 'resolve') queueMicrotask(() => state.settleDecode(true));
+            else if (state.decodeOutcome === 'reject') queueMicrotask(() => state.settleDecode(false));
+          });
+        };
+      }
+    }
+
+    set src(value) {
+      state.sources.push(value);
+      if (!state.autoLoad) return;
+      setTimeout(() => {
+        this.naturalWidth = state.width;
+        this.naturalHeight = state.height;
+        this.width = state.width;
+        this.height = state.height;
+        this.complete = true;
+        if (this.onload) this.onload();
+      }, 0);
+    }
+
+    get src() {
+      return state.sources[state.sources.length - 1] || '';
+    }
+  }
+  const fireLoad = () => {
+    const inst = state.instances[0];
+    if (!inst) return;
+    inst.naturalWidth = state.width;
+    inst.naturalHeight = state.height;
+    inst.width = state.width;
+    inst.height = state.height;
+    inst.complete = true;
+    if (inst.onload) inst.onload();
+  };
+  const fireError = () => {
+    const inst = state.instances[0];
+    if (inst && inst.onerror) inst.onerror();
+  };
+  return { Img, state, fireLoad, fireError };
+}
+
+test('loadBackdropImage resolves only after decode completes and reuses the same image', async () => {
+  assert.equal(D.BACKDROP_DECODE_TIMEOUT_MS, 5000);
+  const fake = fakeBackdropImage({ withDecode: true, autoLoad: false, decodeOutcome: 'hold', width: 300, height: 200 });
+  const src = 'data:image/png;base64,QUJD';
+  const pending = D.loadBackdropImage(src, { ImageImpl: fake.Img });
+  let settled = false;
+  pending.then(() => { settled = true; }, () => { settled = true; });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(settled, false);
+  assert.equal(fake.state.constructed, 1);
+  assert.equal(fake.state.sources.length, 1);
+  assert.equal(fake.state.sources[0], src);
+  assert.equal(fake.state.decodeCalls, 1);
+  fake.state.settleDecode(true);
+  const out = await pending;
+  assert.equal(out.img, fake.state.instances[0]);
+  assert.equal(out.width, 300);
+  assert.equal(out.height, 200);
+});
+
+test('loadBackdropImage falls back to onload when decode is unavailable', async () => {
+  const fake = fakeBackdropImage({ autoLoad: true, width: 120, height: 90 });
+  const out = await D.loadBackdropImage('data:image/png;base64,QUJD', { ImageImpl: fake.Img });
+  assert.equal(out.img, fake.state.instances[0]);
+  assert.equal(out.width, 120);
+  assert.equal(out.height, 90);
+  assert.equal(fake.state.constructed, 1);
+  assert.equal(fake.state.sources.length, 1);
+});
+
+test('loadBackdropImage rejects on error, decode rejection, invalid size, timeout and missing input', async () => {
+  const errorFake = fakeBackdropImage({ autoLoad: false });
+  const errorPromise = D.loadBackdropImage('data:image/png;base64,QUJD', { ImageImpl: errorFake.Img });
+  errorFake.fireError();
+  await assert.rejects(() => errorPromise, /^Error: 截图失败：/);
+
+  const rejectFake = fakeBackdropImage({ withDecode: true, autoLoad: false, decodeOutcome: 'reject' });
+  await assert.rejects(
+    () => D.loadBackdropImage('data:image/png;base64,QUJD', { ImageImpl: rejectFake.Img }),
+    /^Error: 截图失败：/
+  );
+
+  const zeroFake = fakeBackdropImage({ autoLoad: true, width: 0, height: 0 });
+  await assert.rejects(
+    () => D.loadBackdropImage('data:image/png;base64,QUJD', { ImageImpl: zeroFake.Img }),
+    /^Error: 截图失败：/
+  );
+
+  const manualFake = fakeBackdropImage({ autoLoad: false });
+  await assert.rejects(
+    () => D.loadBackdropImage('data:image/png;base64,QUJD', { ImageImpl: manualFake.Img, timeoutMs: 10 }),
+    /^Error: 截图失败：/
+  );
+
+  const emptyFake = fakeBackdropImage({ autoLoad: false });
+  await assert.rejects(() => D.loadBackdropImage('', { ImageImpl: emptyFake.Img }), /^Error: 截图失败：/);
+  assert.equal(emptyFake.state.constructed, 0);
+
+  await assert.rejects(() => D.loadBackdropImage('data:image/png;base64,QUJD', { ImageImpl: null }), /^Error: 截图失败：/);
+});
+
+test('prepareBackdropElement reuses the decoded image without creating or reloading it', () => {
+  const classAdds = [];
+  const attrs = {};
+  const preloaded = {
+    nodeType: 1,
+    src: 'data:image/png;base64,QUJD',
+    classList: { add: (...names) => classAdds.push(...names) },
+    setAttribute: (key, value) => { attrs[key] = value; },
+  };
+  let created = 0;
+  const doc = {
+    createElement: () => {
+      created += 1;
+      return { classList: { add() {} }, setAttribute() {} };
+    },
+  };
+  const reused = D.prepareBackdropElement(doc, preloaded, 'data:image/png;base64,QUJD');
+  assert.equal(reused, preloaded);
+  assert.equal(created, 0);
+  assert.deepEqual(classAdds, ['saia-sel-backdrop']);
+  assert.equal(attrs.alt, '');
+  assert.equal(attrs.draggable, 'false');
+  assert.equal(attrs['aria-hidden'], 'true');
+  assert.equal('src' in attrs, false);
+});
+
+test('prepareBackdropElement falls back to creating an image with the dataUrl', () => {
+  const calls = [];
+  const created = {
+    className: '',
+    classList: { add() {} },
+    setAttribute: (key, value) => calls.push(['attr', key, value]),
+  };
+  const doc = {
+    createElement: (tag) => {
+      calls.push(['create', tag]);
+      return created;
+    },
+  };
+  const el = D.prepareBackdropElement(doc, null, 'data:image/png;base64,QUJD');
+  assert.equal(el, created);
+  assert.deepEqual(calls[0], ['create', 'img']);
+  assert.equal(created.className, 'saia-sel-backdrop');
+  assert.ok(calls.some((c) => c[1] === 'src' && c[2] === 'data:image/png;base64,QUJD'));
+  assert.ok(calls.some((c) => c[1] === 'aria-hidden' && c[2] === 'true'));
+});
+
+test('flicker fixes: no hidden-root capture, pre-decoded backdrop and no black overlay', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+  assert.equal(/\.saia-root\.is-capturing/.test(css), false);
+  const overlayBlock = /\.saia-sel-overlay\s*\{([^}]*)\}/.exec(css);
+  assert.ok(overlayBlock);
+  assert.equal(/background/.test(overlayBlock[1]), false);
+  assert.equal(/#000/.test(overlayBlock[1]), false);
+  const boxBlock = /\.saia-sel-box\s*\{([^}]*)\}/.exec(css);
+  assert.ok(boxBlock);
+  assert.match(boxBlock[1], /box-shadow:\s*0 0 0 9999px rgba\(0,\s*0,\s*0,\s*0\.45\)/);
+
+  const pluginSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'plugin.mjs'), 'utf8');
+  assert.equal(pluginSrc.includes('is-capturing'), false);
+  assert.equal(pluginSrc.includes('waitPaint'), false);
+  assert.equal(pluginSrc.includes('captureViewport'), false);
+  assert.match(pluginSrc, /captureVisibleRoot\(\{/);
+  assert.match(pluginSrc, /quality: normalizeCaptureQuality\(this\.settings\.captureQuality\)/);
+  const decodeIndex = pluginSrc.indexOf('await loadBackdropImage(');
+  const overlayIndex = pluginSrc.indexOf('new SelectionOverlay(');
+  assert.ok(decodeIndex > 0);
+  assert.ok(overlayIndex > decodeIndex);
+  assert.equal(pluginSrc.split('new SelectionOverlay(').length - 1, 1);
+  assert.match(pluginSrc, /backdropImage: backdrop\.img/);
+  assert.match(pluginSrc, /const limits = quality === 'original' \? false : CAPTURE_LIMITS;/);
+  assert.match(pluginSrc, /importImageFile\(file, \{ doc, limits \}\)/);
+
+  const selectionSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'selection.mjs'), 'utf8');
+  assert.match(selectionSrc, /prepareBackdropElement\(doc, this\.backdropImage, this\.dataUrl\)/);
+  assert.equal(selectionSrc.includes('src: this.dataUrl'), false);
+
+  const formSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'settings-form.mjs'), 'utf8');
+  assert.match(formSrc, /截图清晰度/);
+  assert.match(formSrc, /快速（当前上限，响应快）/);
+  assert.match(formSrc, /原分辨率（使用设备真实像素倍率，更清晰，可能更占内存）/);
+  assert.match(formSrc, /dd\.addOption\('fast'/);
+  assert.match(formSrc, /dd\.addOption\('original'/);
+  assert.match(formSrc, /normalizeCaptureQuality/);
 });

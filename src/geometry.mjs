@@ -12,6 +12,8 @@ export const MIN_SELECTION_SIZE = 24;
 export const SELECTION_HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
 export const CAPTURE_LIMITS = { maxSide: 2560, maxPixels: 4500000 };
+export const CAPTURE_QUALITIES = Object.freeze(['fast', 'original']);
+export const DEFAULT_CAPTURE_QUALITY = 'fast';
 
 function isNum(v) {
   return typeof v === 'number' && Number.isFinite(v);
@@ -289,6 +291,17 @@ export function computeCaptureScale(cssWidth, cssHeight, dpr, limits = CAPTURE_L
   scale = Math.min(scale, Math.sqrt(maxPixels / (w * h)));
   scale = Math.max(0.1, scale);
   return Math.floor(scale * 100) / 100;
+}
+
+export function normalizeCaptureQuality(value) {
+  return value === 'original' ? 'original' : DEFAULT_CAPTURE_QUALITY;
+}
+
+export function computeCaptureQualityScale(cssWidth, cssHeight, dpr, quality = DEFAULT_CAPTURE_QUALITY, limits = CAPTURE_LIMITS) {
+  if (normalizeCaptureQuality(quality) === 'original') {
+    return isNum(dpr) && dpr > 0 ? dpr : 1;
+  }
+  return computeCaptureScale(cssWidth, cssHeight, dpr, limits);
 }
 
 export function rectsIntersect(a, b) {

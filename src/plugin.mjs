@@ -19,17 +19,19 @@ import {
   withTimeout,
 } from './chat.mjs';
 import {
+  CAPTURE_LIMITS,
   ORB_MARGIN,
   ORB_SIZE,
   computeOrbRect,
   computePanelLayout,
   computeSafeArea,
+  normalizeCaptureQuality,
 } from './geometry.mjs';
 import {
   getVisualViewportRect,
+  loadBackdropImage,
   measureActiveDocRect,
   measureOccluders,
-  waitPaint,
 } from './dom.mjs';
 import { OrbController } from './orb.mjs';
 import { ChatPanel } from './panel.mjs';
@@ -38,7 +40,7 @@ import { StudyAiAssistantSettingTab } from './settings-tab.mjs';
 import { StudyAiAssistantSettingsModal } from './settings-modal.mjs';
 import { StudyAiAssistantAdvancedSettingsModal } from './advanced-settings-modal.mjs';
 import { checkModelAttachment } from './providers.mjs';
-import { captureViewport, describeLimitations } from './capture.mjs';
+import { captureVisibleRoot, describeLimitations } from './capture.mjs';
 import { importImageFile } from './import.mjs';
 
 const LOG_PREFIX = '[study-ai-assistant] ';
@@ -432,27 +434,17 @@ export default class StudyAiAssistantPlugin extends Plugin {
   async captureVisiblePage() {
     if (this._destroyed || !this.rootEl) throw new Error('截图失败：助手尚未就绪');
     if (this.capturing) throw new Error('截图失败：正在截图中，请稍候');
-    const doc = document;
-    const win = window;
+    const doc = this.rootEl.ownerDocument || document;
+    const win = (doc && doc.defaultView) || window;
     this.capturing = true;
-    this.rootEl.classList.add('is-capturing');
     try {
-      await waitPaint(win, 2);
-      const vv = getVisualViewportRect(win);
-      const layoutViewRect = {
-        left: win.scrollX + vv.left,
-        top: win.scrollY + vv.top,
-        width: vv.width,
-        height: vv.height,
-      };
-      return await captureViewport({ win, doc, viewRect: layoutViewRect, ignoreRoot: this.rootEl });
+      return await captureVisibleRoot({
+        rootEl: this.rootEl,
+        win,
+        doc,
+        quality: normalizeCaptureQuality(this.settings.captureQuality),
+      });
     } finally {
-      if (this.rootEl) this.rootEl.classList.remove('is-capturing');
-      try {
-        await waitPaint(win, 1);
-      } catch {
-        // repaint wait is best-effort
-      }
       this.capturing = false;
     }
   }
@@ -513,15 +505,26 @@ export default class StudyAiAssistantPlugin extends Plugin {
       return;
     }
     if (this._destroyed || !this.rootEl || this.selectionOverlay) return;
+    this.capturing = true;
+    let backdrop;
+    try {
+      backdrop = await loadBackdropImage(result.dataUrl);
+    } catch (err) {
+      this._handleCaptureError(err);
+      return;
+    } finally {
+      this.capturing = false;
+    }
+    if (this._destroyed || !this.rootEl || this.selectionOverlay) return;
     try {
       const win = this.rootEl.ownerDocument.defaultView || window;
-      const dataUrl = result.dataUrl;
       const vv = getVisualViewportRect(win);
       this.error = null;
       this.warning = null;
       const overlay = new SelectionOverlay(this, this.rootEl, {
         captureCanvas: result.canvas,
-        dataUrl,
+        dataUrl: result.dataUrl,
+        backdropImage: backdrop.img,
         viewRect: { left: vv.left, top: vv.top, width: vv.width, height: vv.height },
         limitations: result.limitations,
       });
@@ -573,9 +576,11 @@ export default class StudyAiAssistantPlugin extends Plugin {
     }
     const seq = ++this._importSeq;
     const doc = (this.rootEl && this.rootEl.ownerDocument) || document;
+    const quality = normalizeCaptureQuality(this.settings.captureQuality);
+    const limits = quality === 'original' ? false : CAPTURE_LIMITS;
     let attachment;
     try {
-      attachment = await importImageFile(file, { doc });
+      attachment = await importImageFile(file, { doc, limits });
     } catch (err) {
       if (this._destroyed || seq !== this._importSeq) return;
       console.warn(`${LOG_PREFIX}导入图片失败：${sanitizeErrorForLog(err)}`);

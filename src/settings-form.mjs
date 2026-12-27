@@ -16,6 +16,7 @@ import {
   selectModel,
   selectProvider,
 } from './providers.mjs';
+import { normalizeCaptureQuality } from './geometry.mjs';
 
 const KEY_ERRORS = {
   masked: '请粘贴新的 API Key，不要提交掩码占位',
@@ -216,6 +217,20 @@ export function renderSettingsForm(plugin, containerEl, options = {}) {
     .addToggle((toggle) => {
       toggle.setValue(!!initial.showRegionButton).onChange(async (value) => {
         plugin.settings.showRegionButton = !!value;
+        await plugin.saveSettings();
+        plugin.onSettingsChanged();
+      });
+    });
+
+  new Setting(containerEl)
+    .setName('截图清晰度')
+    .setDesc('「快速」按当前上限缩小截图，响应快；「原分辨率」使用设备真实像素倍率，更清晰，但可能更占内存。')
+    .addDropdown((dd) => {
+      dd.addOption('fast', '快速（当前上限，响应快）');
+      dd.addOption('original', '原分辨率（使用设备真实像素倍率，更清晰，可能更占内存）');
+      dd.setValue(initial.captureQuality === 'original' ? 'original' : 'fast');
+      dd.onChange(async (value) => {
+        plugin.settings.captureQuality = normalizeCaptureQuality(value);
         await plugin.saveSettings();
         plugin.onSettingsChanged();
       });

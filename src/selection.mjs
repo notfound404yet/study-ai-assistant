@@ -11,7 +11,7 @@ import {
   selectionIsValid,
 } from './geometry.mjs';
 import { canvasToPngDataUrl, cropCaptureCanvas } from './capture.mjs';
-import { createEl } from './dom.mjs';
+import { createEl, prepareBackdropElement } from './dom.mjs';
 
 export class SelectionOverlay {
   constructor(plugin, rootEl, options) {
@@ -22,6 +22,7 @@ export class SelectionOverlay {
     this.win = this.doc.defaultView || window;
     this.captureCanvas = opts.captureCanvas || null;
     this.dataUrl = typeof opts.dataUrl === 'string' ? opts.dataUrl : '';
+    this.backdropImage = opts.backdropImage && opts.backdropImage.nodeType === 1 ? opts.backdropImage : null;
     this.limitations = Array.isArray(opts.limitations) ? opts.limitations : [];
     const vr = opts.viewRect || {};
     this.viewRect = {
@@ -61,12 +62,7 @@ export class SelectionOverlay {
     this.overlayEl.style.width = `${this.viewRect.width}px`;
     this.overlayEl.style.height = `${this.viewRect.height}px`;
 
-    this.backdropEl = createEl(doc, 'img', 'saia-sel-backdrop', {
-      alt: '',
-      draggable: 'false',
-      src: this.dataUrl,
-    });
-    this.backdropEl.setAttribute('aria-hidden', 'true');
+    this.backdropEl = prepareBackdropElement(doc, this.backdropImage, this.dataUrl);
     this.overlayEl.appendChild(this.backdropEl);
 
     this.boxEl = createEl(doc, 'div', 'saia-sel-box');

@@ -44,6 +44,9 @@ export function computeImportedSize(width, height, limits = CAPTURE_LIMITS) {
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
     return { width: 0, height: 0, scaled: false };
   }
+  if (limits === false) {
+    return { width: Math.floor(w), height: Math.floor(h), scaled: false };
+  }
   const maxSide = Math.max(1, Number(limits && Number.isFinite(limits.maxSide) ? limits.maxSide : CAPTURE_LIMITS.maxSide));
   const maxPixels = Math.max(1, Number(limits && Number.isFinite(limits.maxPixels) ? limits.maxPixels : CAPTURE_LIMITS.maxPixels));
   const scale = Math.min(1, maxSide / Math.max(w, h), Math.sqrt(maxPixels / (w * h)));

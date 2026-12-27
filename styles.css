@@ -21,10 +21,6 @@
   display: none;
 }
 
-.saia-root.is-capturing {
-  display: none !important;
-}
-
 .saia-root.is-selecting .saia-panel,
 .saia-root.is-selecting .saia-orb {
   display: none;
@@ -568,7 +564,6 @@
 .saia-sel-overlay {
   position: absolute;
   overflow: hidden;
-  background: #000;
   cursor: crosshair;
   touch-action: none;
   user-select: none;

@@ -48,6 +48,97 @@ export function waitPaint(win, frames = 2) {
   });
 }
 
+export const BACKDROP_DECODE_TIMEOUT_MS = 5000;
+const BACKDROP_LOAD_ERROR = '截图失败：未能加载截图预览，请重试';
+
+export function loadBackdropImage(dataUrl, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const src = typeof dataUrl === 'string' ? dataUrl : '';
+  const fail = () => Promise.reject(new Error(BACKDROP_LOAD_ERROR));
+  if (!src) return fail();
+  const ImageImpl = typeof opts.ImageImpl === 'function'
+    ? opts.ImageImpl
+    : (typeof Image !== 'undefined' ? Image : null);
+  if (typeof ImageImpl !== 'function') return fail();
+  const timeoutMs = Math.max(1, toFinite(opts.timeoutMs, BACKDROP_DECODE_TIMEOUT_MS));
+  return new Promise((resolve, reject) => {
+    let img;
+    try {
+      img = new ImageImpl();
+    } catch {
+      reject(new Error(BACKDROP_LOAD_ERROR));
+      return;
+    }
+    let settled = false;
+    let timer = null;
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      try {
+        img.onload = null;
+        img.onerror = null;
+      } catch {
+        // ignore cleanup failures on exotic image objects
+      }
+    };
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!ok) {
+        reject(new Error(BACKDROP_LOAD_ERROR));
+        return;
+      }
+      const width = toFinite(img.naturalWidth, 0) || toFinite(img.width, 0);
+      const height = toFinite(img.naturalHeight, 0) || toFinite(img.height, 0);
+      if (!(width > 0) || !(height > 0)) {
+        reject(new Error(BACKDROP_LOAD_ERROR));
+        return;
+      }
+      resolve({ img, width, height });
+    };
+    img.onload = () => finish(true);
+    img.onerror = () => finish(false);
+    timer = setTimeout(() => finish(false), timeoutMs);
+    try {
+      img.src = src;
+    } catch {
+      finish(false);
+      return;
+    }
+    if (typeof img.decode === 'function') {
+      try {
+        Promise.resolve(img.decode()).then(() => finish(true), () => finish(false));
+      } catch {
+        finish(false);
+      }
+    } else if (img.complete === true) {
+      finish(true);
+    }
+  });
+}
+
+export function prepareBackdropElement(doc, preloaded, dataUrl) {
+  if (preloaded && preloaded.nodeType === 1) {
+    if (preloaded.classList && typeof preloaded.classList.add === 'function') {
+      preloaded.classList.add('saia-sel-backdrop');
+    } else if (typeof preloaded.className === 'string') {
+      preloaded.className = `${preloaded.className} saia-sel-backdrop`.trim();
+    }
+    if (typeof preloaded.setAttribute === 'function') {
+      preloaded.setAttribute('alt', '');
+      preloaded.setAttribute('draggable', 'false');
+      preloaded.setAttribute('aria-hidden', 'true');
+    }
+    return preloaded;
+  }
+  const el = createEl(doc, 'img', 'saia-sel-backdrop', { alt: '', draggable: 'false', src: dataUrl });
+  if (typeof el.setAttribute === 'function') el.setAttribute('aria-hidden', 'true');
+  return el;
+}
+
 export function getVisualViewportRect(win) {
   const vv = win && win.visualViewport;
   if (vv && typeof vv.width === 'number' && vv.width > 0 && typeof vv.height === 'number' && vv.height > 0) {

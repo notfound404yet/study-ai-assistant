@@ -1,6 +1,7 @@
 import { snapdom } from '@zumer/snapdom';
 import { redactText } from './config.mjs';
-import { CAPTURE_LIMITS, computeCaptureScale } from './geometry.mjs';
+import { CAPTURE_LIMITS, computeCaptureQualityScale, normalizeCaptureQuality } from './geometry.mjs';
+import { getVisualViewportRect } from './dom.mjs';
 import { withTimeout } from './chat.mjs';
 
 const CAPTURE_TIMEOUT_MS = 30000;
@@ -438,7 +439,29 @@ async function runCaptureStep(fn) {
   }
 }
 
-export async function captureViewport({ win, doc, viewRect, ignoreRoot, snapdomImpl = snapdom, limits = CAPTURE_LIMITS } = {}) {
+export async function captureVisibleRoot({ rootEl, win, doc, quality = 'fast', snapdomImpl = snapdom, limits = CAPTURE_LIMITS } = {}) {
+  const w = win || (typeof window !== 'undefined' ? window : null);
+  const d = doc || (typeof document !== 'undefined' ? document : null);
+  if (!w || !d) throw new Error('截图失败：缺少页面上下文');
+  const vv = getVisualViewportRect(w);
+  const viewRect = {
+    left: finite(w.scrollX, 0) + finite(vv.left, 0),
+    top: finite(w.scrollY, 0) + finite(vv.top, 0),
+    width: finite(vv.width, 0),
+    height: finite(vv.height, 0),
+  };
+  return captureViewport({
+    win: w,
+    doc: d,
+    viewRect,
+    ignoreRoot: rootEl,
+    snapdomImpl,
+    limits,
+    quality: normalizeCaptureQuality(quality),
+  });
+}
+
+export async function captureViewport({ win, doc, viewRect, ignoreRoot, snapdomImpl = snapdom, limits = CAPTURE_LIMITS, quality = 'fast' } = {}) {
   if (!win || !doc || !doc.body || !doc.documentElement) throw new Error('截图失败：缺少页面上下文');
   const viewLeft = finite(viewRect && viewRect.left, 0);
   const viewTop = finite(viewRect && viewRect.top, 0);
@@ -447,7 +470,8 @@ export async function captureViewport({ win, doc, viewRect, ignoreRoot, snapdomI
   if (!(viewWidth > 0) || !(viewHeight > 0)) throw new Error('截图失败：当前视口尺寸无效');
   if (typeof snapdomImpl !== 'function') throw new Error('截图失败：截图引擎不可用');
   const effectiveLimits = limits && typeof limits === 'object' ? limits : CAPTURE_LIMITS;
-  const scale = computeCaptureScale(viewWidth, viewHeight, finite(win.devicePixelRatio, 1), effectiveLimits);
+  const effectiveQuality = normalizeCaptureQuality(quality);
+  const scale = computeCaptureQualityScale(viewWidth, viewHeight, finite(win.devicePixelRatio, 1), effectiveQuality, effectiveLimits);
   const target = selectCaptureTarget(doc) || doc.body;
   const clip = computeCaptureClip({
     target,
@@ -493,6 +517,7 @@ export async function captureViewport({ win, doc, viewRect, ignoreRoot, snapdomI
     renderer: CAPTURE_RENDERER,
     limitations,
     scale,
+    quality: effectiveQuality,
     viewRect: { left: viewLeft, top: viewTop, width: viewWidth, height: viewHeight },
   };
 }
