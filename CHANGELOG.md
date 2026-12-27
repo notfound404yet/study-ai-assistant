@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- 修正 SnapDOM 捕获目标：从此前克隆整个 `document.body` 改为优先捕获 Obsidian 应用根容器（依次尝试 `.app-container`、`.workspace`，均不存在时回退 `document.body`），避免 iPad 上整页克隆导致的白屏；目标选择抽为纯函数 `selectCaptureTarget` 并有单元测试。
+- 裁剪矩形与捕获目标坐标一致：用目标的 `getBoundingClientRect()`（视口坐标加 `scrollX/scrollY` 换算为页面坐标）与当前可视视口 `viewRect`（页面坐标）求实际可见交集，再取整为 SnapDOM 的 `clip: { x, y, width, height }`；目标无有效矩形、尺寸为零或交集为空时回退到 `viewRect`，不会把目标整体裁掉。原有空白图检测、同一 SnapDOM 结果重试一次、整图只编码一次与排除助手 UI（`[data-saia-root]`）的行为保持不变，捕获失败不产生附件。
+- 新增「导入图片」按钮与隐藏的 `input[type=file][accept="image/png,image/jpeg,image/webp"]`：仅接受 PNG / JPEG / WebP，文件大小上限 32 MiB；通过 `FileReader` 异步读取并用 `Image` 解码，保持宽高比，仅在超出截图上限（`maxSide: 2560`、`maxPixels: 4500000`）时等比缩小后重新编码为对应格式的 data URL（PNG 无损伤编码，JPEG / WebP 质量 0.92），生成 `kind: 'import'`、`label: '导入图片'` 的待发送附件。
+- 导入流程的细节：类型/大小校验在读取前完成；读取或解码失败以中文提示（`导入失败：…`）显示，保留当前草稿、原有附件与会话；取消文件选择不影响原附件；新导入替换旧附件；读取完成前清空 input 的 value，可重复选择同一文件；不自动发送、不写入 vault，也不创建 object URL；导入按钮不受全屏/框选按钮开关影响，窄面板下按钮可换行。
+- 「导入图片」不依赖系统截屏 API：可在系统相册中先裁剪截图再导入，作为 iPad 原生截屏的可靠备用入口。
+- 版本号更新为 0.6.0（`manifest.json`、`package.json`、`package-lock.json`、`versions.json`）；保留 SnapDOM 3.11.1 与全部既有功能，未改动请求超时（120 秒）与发送/取消/重试逻辑。
+- 新增单元测试：捕获目标优先级、clip 交集的坐标换算与回退、导入类型/大小/缩放纯函数，以及注入假 `FileReader` / `Image` / canvas 的异步导入成功、失败与取消路径。iPad 真机上的 `.app-container` 捕获、滚动/缩放下 clip 与实际相册导入效果仍待实测。
+
 ## 0.5.1
 
 - 修复 iPad 上 SnapDOM 首次栅格化为空白截图的问题：捕获选项改用显式的页面坐标裁剪矩形（`clip: { x, y, width, height }`，由当前视口的 `left/top/width/height` 换算）替代字符串 `'viewport'`，并把 `fast` 固定为 `true`（单任务一次性克隆，避免 `'auto'` 的变量行为）；仍然只克隆一次、使用 SVG 引擎与原有清晰度上限。

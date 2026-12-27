@@ -1,6 +1,7 @@
 import { MarkdownRenderer, Platform, setIcon } from 'obsidian';
 import { MAX_INPUT_CHARS, canSend, sanitizeModelMarkdown, shouldSendOnEnter } from './chat.mjs';
 import { copyText, createEl } from './dom.mjs';
+import { IMPORT_ACCEPT } from './import.mjs';
 import {
   SWIPE_CLOSE_DURATION_MS,
   SWIPE_CLOSE_TIMEOUT_MS,
@@ -211,8 +212,32 @@ export class ChatPanel {
     else this.regionBtn.appendChild(regionIcon);
     this.regionBtn.appendChild(createEl(doc, 'span', 'saia-tool-label', { text: '框选截图' }));
 
+    this.importBtn = createEl(doc, 'button', 'saia-tool-btn saia-btn-import', {
+      type: 'button',
+      'aria-label': '导入图片',
+      title: '从系统相册或文件选择图片（可先用系统截屏并裁剪）',
+    });
+    const importIcon = createEl(doc, 'span', 'saia-tool-icon');
+    try {
+      setIcon(importIcon, 'image-plus');
+    } catch {
+      // icon optional
+    }
+    if (!importIcon.querySelector('svg')) importIcon.remove();
+    else this.importBtn.appendChild(importIcon);
+    this.importBtn.appendChild(createEl(doc, 'span', 'saia-tool-label', { text: '导入图片' }));
+
+    this.fileInput = createEl(doc, 'input', 'saia-file-input', {
+      type: 'file',
+      accept: IMPORT_ACCEPT,
+      tabindex: '-1',
+      'aria-hidden': 'true',
+    });
+    this.fileInput.hidden = true;
+
     this.toolsEl.appendChild(this.fullBtn);
     this.toolsEl.appendChild(this.regionBtn);
+    this.toolsEl.appendChild(this.importBtn);
 
     this.sendBtn = createEl(doc, 'button', 'saia-send-btn', {
       type: 'button',
@@ -224,6 +249,7 @@ export class ChatPanel {
     bar.appendChild(this.sendBtn);
     composer.appendChild(this.inputEl);
     composer.appendChild(this.inputHintEl);
+    composer.appendChild(this.fileInput);
     composer.appendChild(bar);
 
     this.panelEl.appendChild(this.headerEl);
@@ -250,6 +276,31 @@ export class ChatPanel {
     });
     this.listen(this.regionBtn, 'click', () => {
       void this.plugin.startSelectionCapture();
+    });
+    this.listen(this.importBtn, 'click', () => {
+      if (this.destroyed || this.plugin.sending) return;
+      try {
+        this.fileInput.value = '';
+      } catch {
+        // resetting the picker value is best-effort
+      }
+      try {
+        this.fileInput.click();
+      } catch {
+        // file picker unavailable
+      }
+    });
+    this.listen(this.fileInput, 'change', () => {
+      const files = this.fileInput.files;
+      const file = files && files.length > 0 ? files[0] : null;
+      try {
+        this.fileInput.value = '';
+      } catch {
+        // resetting the picker value is best-effort
+      }
+      if (!file || this.destroyed) return;
+      if (this.plugin.sending) return;
+      void this.plugin.importImageFromFile(file);
     });
     this.listen(this.sendBtn, 'click', () => {
       void this.plugin.sendCurrentDraft();
@@ -700,11 +751,12 @@ export class ChatPanel {
     this.newBtn.disabled = busy;
     this.fullBtn.disabled = busy;
     this.regionBtn.disabled = busy;
+    this.importBtn.disabled = busy;
     this.attachRemoveBtn.disabled = busy;
 
     const showFull = !!(this.plugin.settings && this.plugin.settings.showFullscreenButton);
     const showRegion = !!(this.plugin.settings && this.plugin.settings.showRegionButton);
-    this.toolsEl.hidden = !showFull && !showRegion;
+    this.toolsEl.hidden = false;
     this.fullBtn.hidden = !showFull;
     this.regionBtn.hidden = !showRegion;
 

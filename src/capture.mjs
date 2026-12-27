@@ -112,6 +112,72 @@ function toClipRect(input) {
   };
 }
 
+export const CAPTURE_TARGET_SELECTORS = ['.app-container', '.workspace'];
+
+export function selectCaptureTarget(doc) {
+  if (!doc) return null;
+  const body = doc.body || null;
+  if (typeof doc.querySelector !== 'function') return body;
+  for (const selector of CAPTURE_TARGET_SELECTORS) {
+    try {
+      const el = doc.querySelector(selector);
+      if (el) return el;
+    } catch {
+      // try the next selector or fall back to body
+    }
+  }
+  return body;
+}
+
+export function computeCaptureClip({ target, viewRect, win } = {}) {
+  const viewLeft = finite(viewRect && viewRect.left, 0);
+  const viewTop = finite(viewRect && viewRect.top, 0);
+  const viewWidth = Math.max(0, finite(viewRect && viewRect.width, 0));
+  const viewHeight = Math.max(0, finite(viewRect && viewRect.height, 0));
+  const fallback = {
+    x: Math.floor(viewLeft),
+    y: Math.floor(viewTop),
+    width: Math.max(0, Math.floor(viewWidth)),
+    height: Math.max(0, Math.floor(viewHeight)),
+  };
+  if (!target || typeof target.getBoundingClientRect !== 'function') return fallback;
+  let targetRect = null;
+  try {
+    const rect = target.getBoundingClientRect();
+    if (rect && typeof rect === 'object') {
+      const left = finite(rect.left, NaN);
+      const top = finite(rect.top, NaN);
+      const right = Number.isFinite(rect.right) ? rect.right : left + finite(rect.width, NaN);
+      const bottom = Number.isFinite(rect.bottom) ? rect.bottom : top + finite(rect.height, NaN);
+      if (Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(right) && Number.isFinite(bottom)) {
+        const width = right - left;
+        const height = bottom - top;
+        if (width > 0 && height > 0) {
+          const scrollX = finite(win && win.scrollX, 0);
+          const scrollY = finite(win && win.scrollY, 0);
+          targetRect = { left: left + scrollX, top: top + scrollY, width, height };
+        }
+      }
+    }
+  } catch {
+    targetRect = null;
+  }
+  if (!targetRect) return fallback;
+  const left = Math.max(targetRect.left, viewLeft);
+  const top = Math.max(targetRect.top, viewTop);
+  const right = Math.min(targetRect.left + targetRect.width, viewLeft + viewWidth);
+  const bottom = Math.min(targetRect.top + targetRect.height, viewTop + viewHeight);
+  if (!(right > left) || !(bottom > top)) return fallback;
+  const x = Math.floor(left);
+  const y = Math.floor(top);
+  return {
+    x,
+    y,
+    width: Math.max(1, Math.floor(right - x)),
+    height: Math.max(1, Math.floor(bottom - y)),
+  };
+}
+
 export function buildSnapdomOptions(params = {}) {
   const p = params && typeof params === 'object' ? params : {};
   const scale = finite(p.scale, 1);
@@ -382,14 +448,20 @@ export async function captureViewport({ win, doc, viewRect, ignoreRoot, snapdomI
   if (typeof snapdomImpl !== 'function') throw new Error('截图失败：截图引擎不可用');
   const effectiveLimits = limits && typeof limits === 'object' ? limits : CAPTURE_LIMITS;
   const scale = computeCaptureScale(viewWidth, viewHeight, finite(win.devicePixelRatio, 1), effectiveLimits);
+  const target = selectCaptureTarget(doc) || doc.body;
+  const clip = computeCaptureClip({
+    target,
+    viewRect: { left: viewLeft, top: viewTop, width: viewWidth, height: viewHeight },
+    win,
+  });
   const options = buildSnapdomOptions({
     ignoreRoot,
     scale,
     backgroundColor: resolveBackgroundColor(win, doc),
-    clip: { left: viewLeft, top: viewTop, width: viewWidth, height: viewHeight },
+    clip,
   });
 
-  const result = await runCaptureStep(() => snapdomImpl(doc.body, options));
+  const result = await runCaptureStep(() => snapdomImpl(target, options));
   if (!result || typeof result !== 'object' || typeof result.toCanvas !== 'function') {
     throw new Error('截图失败：未生成有效的图像');
   }

@@ -39,6 +39,7 @@ import { StudyAiAssistantSettingsModal } from './settings-modal.mjs';
 import { StudyAiAssistantAdvancedSettingsModal } from './advanced-settings-modal.mjs';
 import { checkModelAttachment } from './providers.mjs';
 import { captureViewport, describeLimitations } from './capture.mjs';
+import { importImageFile } from './import.mjs';
 
 const LOG_PREFIX = '[study-ai-assistant] ';
 
@@ -64,6 +65,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
   _destroyed = false;
   _mounted = false;
   _messageSeq = 0;
+  _importSeq = 0;
   _layoutRaf = null;
 
   async onload() {
@@ -366,6 +368,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
   }
 
   clearConversation() {
+    this._importSeq += 1;
     this.messages = [];
     this.pendingAttachment = null;
     this.draft = '';
@@ -555,6 +558,41 @@ export default class StudyAiAssistantPlugin extends Plugin {
   cancelSelection() {
     if (!this.selectionOverlay) return;
     this._teardownSelectionOverlay();
+    if (this.panel) this.panel.render();
+  }
+
+  async importImageFromFile(file) {
+    if (this._destroyed) return;
+    if (this.sending) {
+      new Notice('请等待当前回复完成');
+      return;
+    }
+    if (this.capturing || this.selectionOverlay) {
+      new Notice('正在截图中，请稍候');
+      return;
+    }
+    const seq = ++this._importSeq;
+    const doc = (this.rootEl && this.rootEl.ownerDocument) || document;
+    let attachment;
+    try {
+      attachment = await importImageFile(file, { doc });
+    } catch (err) {
+      if (this._destroyed || seq !== this._importSeq) return;
+      console.warn(`${LOG_PREFIX}导入图片失败：${sanitizeErrorForLog(err)}`);
+      const message = err && typeof err.message === 'string' ? err.message : '';
+      const text = message.startsWith('导入失败') ? message : '导入失败：处理图片时出错，请重试';
+      this.error = { text, retry: false };
+      this.warning = null;
+      new Notice(text, 6000);
+      this.openPanel();
+      if (this.panel) this.panel.render();
+      return;
+    }
+    if (this._destroyed || seq !== this._importSeq) return;
+    this.pendingAttachment = attachment;
+    this.error = null;
+    this.warning = null;
+    this.openPanel();
     if (this.panel) this.panel.render();
   }
 

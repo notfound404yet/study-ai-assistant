@@ -1,7 +1,7 @@
 {
   "name": "study-ai-assistant",
-  "version": "0.5.1",
-  "description": "A mobile-friendly Obsidian AI floating assistant with screenshot questions and secure API key storage.",
+  "version": "0.6.0",
+  "description": "A mobile-friendly Obsidian AI floating assistant with screenshot questions, image import and secure API key storage.",
   "type": "commonjs",
   "main": "main.js",
   "scripts": {

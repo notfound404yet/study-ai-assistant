@@ -11,6 +11,7 @@ let A;
 let P;
 let S;
 let K;
+let I;
 
 before(async () => {
   G = await import('../src/geometry.mjs');
@@ -19,6 +20,7 @@ before(async () => {
   P = await import('../src/providers.mjs');
   S = await import('../src/swipe.mjs');
   K = await import('../src/capture.mjs');
+  I = await import('../src/import.mjs');
 });
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected ${a} ≈ ${b}`);
@@ -2132,4 +2134,567 @@ test('mapSnapdomWarnings shows safe unknown codes but hides sensitive ones', () 
   const known = K.mapSnapdomWarnings([{ code: 'image-fallback' }]);
   assert.equal(known[0].type, 'image-fallback');
   assert.equal(known[0].detail.includes('image-fallback'), false);
+});
+
+/* ================= 0.6.0: capture target, clip intersection and image import ================= */
+
+function fakeTargetDoc({ app = null, workspace = null, throwSelectors = [] } = {}) {
+  const doc = {
+    body: { nodeName: 'BODY' },
+    documentElement: { clientWidth: 1000, clientHeight: 800 },
+    querySelectorAll: () => [],
+    querySelector(selector) {
+      if (throwSelectors.includes(selector)) throw new Error('selector failed');
+      if (selector === '.app-container') return app;
+      if (selector === '.workspace') return workspace;
+      return null;
+    },
+  };
+  return doc;
+}
+
+function fakeRectTarget(rect) {
+  return {
+    getBoundingClientRect() {
+      if (rect instanceof Error) throw rect;
+      return rect;
+    },
+  };
+}
+
+test('selectCaptureTarget prefers .app-container then .workspace then body', () => {
+  assert.equal(K.CAPTURE_TARGET_SELECTORS[0], '.app-container');
+  assert.equal(K.CAPTURE_TARGET_SELECTORS[1], '.workspace');
+  const app = { id: 'app' };
+  const ws = { id: 'workspace' };
+  assert.equal(K.selectCaptureTarget(fakeTargetDoc({ app, workspace: ws })), app);
+  assert.equal(K.selectCaptureTarget(fakeTargetDoc({ app: null, workspace: ws })), ws);
+  const plain = fakeTargetDoc();
+  assert.equal(K.selectCaptureTarget(plain), plain.body);
+});
+
+test('selectCaptureTarget tolerates missing or throwing querySelector and null docs', () => {
+  const bodyOnly = { body: { nodeName: 'BODY' } };
+  assert.equal(K.selectCaptureTarget(bodyOnly), bodyOnly.body);
+  assert.equal(K.selectCaptureTarget(null), null);
+  assert.equal(K.selectCaptureTarget(undefined), null);
+  const ws = { id: 'workspace' };
+  const throwsFirst = fakeTargetDoc({ workspace: ws, throwSelectors: ['.app-container'] });
+  assert.equal(K.selectCaptureTarget(throwsFirst), ws);
+  const throwsAll = fakeTargetDoc({ throwSelectors: ['.app-container', '.workspace'] });
+  assert.equal(K.selectCaptureTarget(throwsAll), throwsAll.body);
+  const noBody = { querySelector: () => null };
+  assert.equal(K.selectCaptureTarget(noBody), null);
+});
+
+test('computeCaptureClip falls back to the page-coordinate viewRect when target has no usable rect', () => {
+  const viewRect = { left: 10.7, top: 20.2, width: 800.9, height: 600 };
+  assert.deepEqual(K.computeCaptureClip({ target: null, viewRect }), { x: 10, y: 20, width: 800, height: 600 });
+  assert.deepEqual(K.computeCaptureClip({ target: {}, viewRect }), { x: 10, y: 20, width: 800, height: 600 });
+  assert.deepEqual(
+    K.computeCaptureClip({ target: fakeRectTarget(new Error('rect failed')), viewRect }),
+    { x: 10, y: 20, width: 800, height: 600 },
+  );
+  assert.deepEqual(
+    K.computeCaptureClip({ target: fakeRectTarget({ left: NaN, top: 0, width: 100, height: 100 }), viewRect }),
+    { x: 10, y: 20, width: 800, height: 600 },
+  );
+  assert.deepEqual(
+    K.computeCaptureClip({ target: fakeRectTarget({ left: 0, top: 0, width: 0, height: 100 }), viewRect }),
+    { x: 10, y: 20, width: 800, height: 600 },
+  );
+  assert.deepEqual(
+    K.computeCaptureClip({ target: fakeRectTarget({ left: 5000, top: 5000, width: 100, height: 100 }), viewRect }),
+    { x: 10, y: 20, width: 800, height: 600 },
+  );
+});
+
+test('computeCaptureClip converts the target rect to page coordinates before intersecting with viewRect', () => {
+  const target = fakeRectTarget({ left: 0, top: 60, width: 1000, height: 800 });
+  const clip = K.computeCaptureClip({
+    target,
+    viewRect: { left: 220, top: 430, width: 800, height: 600 },
+    win: { scrollX: 200, scrollY: 400 },
+  });
+  assert.deepEqual(clip, { x: 220, y: 460, width: 800, height: 570 });
+});
+
+test('computeCaptureClip handles sizes larger, smaller and offset relative to the view', () => {
+  const big = fakeRectTarget({ left: 0, top: 0, width: 2000, height: 2000 });
+  assert.deepEqual(
+    K.computeCaptureClip({ target: big, viewRect: { left: 100, top: 100, width: 500, height: 400 }, win: {} }),
+    { x: 100, y: 100, width: 500, height: 400 },
+  );
+  const small = fakeRectTarget({ left: 50, top: 60, width: 300, height: 200 });
+  assert.deepEqual(
+    K.computeCaptureClip({ target: small, viewRect: { left: 0, top: 0, width: 1000, height: 800 }, win: {} }),
+    { x: 50, y: 60, width: 300, height: 200 },
+  );
+  const negative = fakeRectTarget({ left: -40, top: -30, width: 500, height: 400 });
+  assert.deepEqual(
+    K.computeCaptureClip({ target: negative, viewRect: { left: 100, top: 50, width: 800, height: 600 }, win: {} }),
+    { x: 100, y: 50, width: 360, height: 320 },
+  );
+  const fractional = fakeRectTarget({ left: 10.7, top: 20.2, right: 811.6, bottom: 620.7 });
+  assert.deepEqual(
+    K.computeCaptureClip({ target: fractional, viewRect: { left: 0, top: 0, width: 5000, height: 5000 }, win: {} }),
+    { x: 10, y: 20, width: 801, height: 600 },
+  );
+});
+
+test('captureViewport clips to the .app-container target in page coordinates', async () => {
+  const env = fakeCaptureEnv();
+  const app = fakeRectTarget({ left: 0, top: 60, width: 1000, height: 800 });
+  const doc = { ...fakeTargetDoc({ app }), querySelectorAll: () => [] };
+  const canvas = fakeCanvas();
+  const calls = [];
+  await K.captureViewport({
+    win: { ...env.win, scrollX: 200, scrollY: 400 },
+    doc,
+    viewRect: { left: 220, top: 430, width: 800, height: 600 },
+    snapdomImpl: (el, options) => {
+      calls.push({ el, options });
+      return Promise.resolve(fakeSnapdomResult(canvas));
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].el, app);
+  assert.deepEqual(calls[0].options.clip, { x: 220, y: 460, width: 800, height: 570 });
+});
+
+test('captureViewport falls back to .workspace and to body when no Obsidian root exists', async () => {
+  const env = fakeCaptureEnv();
+  const ws = fakeRectTarget({ left: 100, top: 0, width: 900, height: 800 });
+  const doc = { ...fakeTargetDoc({ workspace: ws }), querySelectorAll: () => [] };
+  const seen = [];
+  const snap = (el, options) => {
+    seen.push({ el, options });
+    return Promise.resolve(fakeSnapdomResult(fakeCanvas()));
+  };
+  await K.captureViewport({ win: env.win, doc, viewRect: { left: 0, top: 0, width: 1000, height: 800 }, snapdomImpl: snap });
+  assert.equal(seen[0].el, ws);
+  assert.deepEqual(seen[0].options.clip, { x: 100, y: 0, width: 900, height: 800 });
+
+  const bodyOnly = { ...fakeTargetDoc(), querySelectorAll: () => [] };
+  await K.captureViewport({ win: env.win, doc: bodyOnly, viewRect: { left: 0, top: 0, width: 1000, height: 800 }, snapdomImpl: snap });
+  assert.equal(seen[1].el, bodyOnly.body);
+  assert.deepEqual(seen[1].options.clip, { x: 0, y: 0, width: 1000, height: 800 });
+});
+
+test('import constants describe the supported image formats and size limit', () => {
+  assert.equal(I.IMPORT_MAX_BYTES, 32 * 1024 * 1024);
+  assert.deepEqual(I.IMPORT_ALLOWED_TYPES, ['image/png', 'image/jpeg', 'image/webp']);
+  assert.equal(I.IMPORT_ACCEPT, 'image/png,image/jpeg,image/webp');
+});
+
+test('validateImportFile accepts PNG, JPEG and WebP within the size limit', () => {
+  assert.deepEqual(I.validateImportFile({ type: 'image/png', size: 1 }), { ok: true, mime: 'image/png' });
+  assert.deepEqual(I.validateImportFile({ type: 'image/jpeg', size: 2048 }), { ok: true, mime: 'image/jpeg' });
+  assert.deepEqual(I.validateImportFile({ type: 'IMAGE/WEBP', size: 10 }), { ok: true, mime: 'image/webp' });
+  assert.deepEqual(I.validateImportFile({ type: 'image/png', size: I.IMPORT_MAX_BYTES }), { ok: true, mime: 'image/png' });
+});
+
+test('validateImportFile rejects wrong types, empty files and oversized images with Chinese errors', () => {
+  for (const bad of [null, undefined, 'x', {}]) {
+    const res = I.validateImportFile(bad);
+    assert.equal(res.ok, false);
+    assert.ok(res.error.startsWith('导入失败：'));
+  }
+  for (const type of ['text/plain', 'image/gif', 'image/svg+xml', 'image/jpg', '', 'application/pdf']) {
+    const res = I.validateImportFile({ type, size: 10 });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /^导入失败：仅支持 PNG、JPEG 或 WebP 图片/);
+  }
+  for (const size of [0, -1, NaN, undefined]) {
+    const res = I.validateImportFile({ type: 'image/png', size });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /^导入失败：图片文件为空/);
+  }
+  const big = I.validateImportFile({ type: 'image/png', size: I.IMPORT_MAX_BYTES + 1 });
+  assert.equal(big.ok, false);
+  assert.match(big.error, /^导入失败：图片大小超过 32MB/);
+});
+
+test('computeImportedSize keeps small images and shrinks only when exceeding capture limits', () => {
+  assert.deepEqual(I.computeImportedSize(800, 600), { width: 800, height: 600, scaled: false });
+  assert.deepEqual(I.computeImportedSize(2560, 1000), { width: 2560, height: 1000, scaled: false });
+  assert.deepEqual(I.computeImportedSize(4000, 3000), { width: 2449, height: 1837, scaled: true });
+  assert.deepEqual(I.computeImportedSize(3000, 1000), { width: 2560, height: 853, scaled: true });
+  assert.deepEqual(I.computeImportedSize(1000, 3000), { width: 853, height: 2560, scaled: true });
+  assert.deepEqual(
+    I.computeImportedSize(400, 200, { maxSide: 100, maxPixels: 1e9 }),
+    { width: 100, height: 50, scaled: true },
+  );
+  assert.deepEqual(
+    I.computeImportedSize(200, 200, { maxSide: 99999, maxPixels: 10000 }),
+    { width: 100, height: 100, scaled: true },
+  );
+  assert.deepEqual(I.computeImportedSize(0, 100), { width: 0, height: 0, scaled: false });
+  assert.deepEqual(I.computeImportedSize(-5, 100), { width: 0, height: 0, scaled: false });
+  assert.deepEqual(I.computeImportedSize(NaN, 100), { width: 0, height: 0, scaled: false });
+});
+
+test('computeImportedSize preserves aspect ratio and never exceeds maxSide or maxPixels', () => {
+  for (const [w, h] of [[4000, 3000], [3000, 1000], [1000, 3000], [9000, 100], [5000, 5000], [2561, 2560]]) {
+    const out = I.computeImportedSize(w, h);
+    assert.ok(out.width <= G.CAPTURE_LIMITS.maxSide, `${w}x${h} width ${out.width}`);
+    assert.ok(out.height <= G.CAPTURE_LIMITS.maxSide, `${w}x${h} height ${out.height}`);
+    assert.ok(out.width * out.height <= G.CAPTURE_LIMITS.maxPixels, `${w}x${h} pixels ${out.width * out.height}`);
+    const expectedHeightFromWidth = (h * out.width) / w;
+    const expectedWidthFromHeight = (w * out.height) / h;
+    assert.ok(
+      Math.abs(out.height - expectedHeightFromWidth) <= 2 || Math.abs(out.width - expectedWidthFromHeight) <= 2,
+      `${w}x${h} -> ${out.width}x${out.height} drifts from aspect ratio`,
+    );
+  }
+});
+
+test('buildImportedAttachment returns the expected attachment shape', () => {
+  assert.deepEqual(
+    I.buildImportedAttachment({ dataUrl: 'data:image/png;base64,QUJD', width: 100, height: 80 }),
+    { dataUrl: 'data:image/png;base64,QUJD', width: 100, height: 80, kind: 'import', label: '导入图片' },
+  );
+});
+
+function fakeFileReader(result, opts = {}) {
+  const state = { constructed: 0, reads: 0, mode: opts.mode || 'load' };
+  class FR {
+    constructor() {
+      state.constructed += 1;
+      this.result = null;
+      this.onload = null;
+      this.onerror = null;
+      this.onabort = null;
+    }
+
+    readAsDataURL() {
+      state.reads += 1;
+      if (state.mode === 'throw') throw new Error('read failed');
+      setTimeout(() => {
+        if (state.mode === 'load') {
+          this.result = typeof result === 'function' ? result() : result;
+          if (this.onload) this.onload();
+        } else if (state.mode === 'error') {
+          if (this.onerror) this.onerror();
+        } else if (state.mode === 'abort') {
+          if (this.onabort) this.onabort();
+        }
+      }, 0);
+    }
+  }
+  return { FR, state };
+}
+
+function fakeImage(opts = {}) {
+  const state = { constructed: 0, sources: [] };
+  class Img {
+    constructor() {
+      state.constructed += 1;
+      this.onload = null;
+      this.onerror = null;
+      this.naturalWidth = 0;
+      this.naturalHeight = 0;
+      this.width = 0;
+      this.height = 0;
+    }
+
+    set src(value) {
+      state.sources.push(value);
+      setTimeout(() => {
+        if (opts.fail) {
+          if (this.onerror) this.onerror();
+          return;
+        }
+        const w = opts.width === undefined ? 100 : opts.width;
+        const h = opts.height === undefined ? 80 : opts.height;
+        this.naturalWidth = w;
+        this.naturalHeight = h;
+        this.width = w;
+        this.height = h;
+        if (this.onload) this.onload();
+      }, 0);
+    }
+
+    get src() {
+      return state.sources[state.sources.length - 1] || '';
+    }
+  }
+  return { Img, state };
+}
+
+function fakeImportDoc() {
+  const state = {
+    canvases: 0,
+    drawCalls: [],
+    drawThrows: false,
+    contextMissing: false,
+    encodeArgs: [],
+    encodeThrows: false,
+    encodeResult: undefined,
+  };
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext() {
+      if (state.contextMissing) return null;
+      return {
+        drawImage(...args) {
+          if (state.drawThrows) throw new Error('draw failed');
+          state.drawCalls.push(args);
+        },
+      };
+    },
+    toDataURL(...args) {
+      state.encodeArgs.push(args);
+      if (state.encodeThrows) throw new Error('encode failed');
+      if (typeof state.encodeResult === 'function') return state.encodeResult(...args);
+      if (state.encodeResult !== undefined) return state.encodeResult;
+      const mime = args[0] || 'image/png';
+      return `data:${mime};base64,QUJD`;
+    },
+  };
+  const doc = {
+    createElement(tag) {
+      if (tag !== 'canvas') throw new Error(`unexpected element ${tag}`);
+      state.canvases += 1;
+      return canvas;
+    },
+  };
+  return { doc, state, canvas };
+}
+
+test('importImageFile imports a small PNG asynchronously and keeps its size', async () => {
+  const file = { type: 'image/png', size: 1024 };
+  const reader = fakeFileReader('data:image/png;base64,QUJD');
+  const image = fakeImage({ width: 100, height: 80 });
+  const env = fakeImportDoc();
+  const attachment = await I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: image.Img, doc: env.doc });
+  assert.deepEqual(attachment, {
+    dataUrl: 'data:image/png;base64,QUJD',
+    width: 100,
+    height: 80,
+    kind: 'import',
+    label: '导入图片',
+  });
+  assert.equal(A.isImageDataUrl(attachment.dataUrl), true);
+  assert.equal(reader.state.constructed, 1);
+  assert.equal(reader.state.reads, 1);
+  assert.equal(image.state.constructed, 1);
+  assert.equal(image.state.sources[0], 'data:image/png;base64,QUJD');
+  assert.equal(env.state.canvases, 1);
+  assert.equal(env.canvas.width, 100);
+  assert.equal(env.canvas.height, 80);
+  assert.equal(env.state.drawCalls.length, 1);
+  assert.deepEqual(env.state.drawCalls[0].slice(1), [0, 0, 100, 80]);
+  assert.deepEqual(env.state.encodeArgs, [['image/png']]);
+  assert.equal(env.state.encodeArgs[0].length, 1);
+});
+
+test('importImageFile shrinks a large JPEG in proportion and encodes it as JPEG', async () => {
+  const file = { type: 'image/jpeg', size: 5 * 1024 * 1024 };
+  const reader = fakeFileReader('data:image/jpeg;base64,QUJD');
+  const image = fakeImage({ width: 4000, height: 3000 });
+  const env = fakeImportDoc();
+  const attachment = await I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: image.Img, doc: env.doc });
+  assert.equal(attachment.width, 2449);
+  assert.equal(attachment.height, 1837);
+  assert.equal(attachment.kind, 'import');
+  assert.equal(attachment.label, '导入图片');
+  assert.equal(attachment.dataUrl, 'data:image/jpeg;base64,QUJD');
+  assert.equal(env.canvas.width, 2449);
+  assert.equal(env.canvas.height, 1837);
+  assert.deepEqual(env.state.drawCalls[0].slice(1), [0, 0, 2449, 1837]);
+  assert.deepEqual(env.state.encodeArgs, [['image/jpeg', 0.92]]);
+});
+
+test('importImageFile encodes WebP input as WebP with quality 0.92', async () => {
+  const file = { type: 'image/webp', size: 2048 };
+  const reader = fakeFileReader('data:image/webp;base64,QUJD');
+  const image = fakeImage({ width: 200, height: 100 });
+  const env = fakeImportDoc();
+  const attachment = await I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: image.Img, doc: env.doc });
+  assert.equal(attachment.dataUrl, 'data:image/webp;base64,QUJD');
+  assert.equal(attachment.width, 200);
+  assert.equal(attachment.height, 100);
+  assert.deepEqual(env.state.encodeArgs, [['image/webp', 0.92]]);
+});
+
+test('importImageFile validates type and size before touching browser APIs', async () => {
+  const reader = fakeFileReader('data:image/png;base64,QUJD');
+  const image = fakeImage();
+  const env = fakeImportDoc();
+  const deps = { FileReaderImpl: reader.FR, ImageImpl: image.Img, doc: env.doc };
+  await assert.rejects(() => I.importImageFile({ type: 'image/gif', size: 10 }, deps), /^Error: 导入失败：仅支持 PNG、JPEG 或 WebP 图片/);
+  await assert.rejects(
+    () => I.importImageFile({ type: 'image/png', size: I.IMPORT_MAX_BYTES + 1 }, deps),
+    /导入失败：图片大小超过 32MB/,
+  );
+  await assert.rejects(() => I.importImageFile(null, deps), /导入失败：未选择图片/);
+  await assert.rejects(() => I.importImageFile({ type: 'image/png', size: 0 }, deps), /导入失败：图片文件为空/);
+  assert.equal(reader.state.constructed, 0);
+  assert.equal(image.state.constructed, 0);
+  assert.equal(env.state.canvases, 0);
+});
+
+test('importImageFile reports reader failures, aborts and empty results without decoding', async () => {
+  const file = { type: 'image/png', size: 100 };
+  const run = (readerOpts, result) => {
+    const reader = fakeFileReader(result, readerOpts);
+    const image = fakeImage();
+    const env = fakeImportDoc();
+    return I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: image.Img, doc: env.doc })
+      .then(() => ({ ok: true }), (err) => ({ ok: false, err, image, env }));
+  };
+
+  const readError = await run({ mode: 'error' }, 'x');
+  assert.equal(readError.ok, false);
+  assert.match(readError.err.message, /^导入失败：读取图片失败，请重试/);
+  assert.equal(readError.image.state.constructed, 0);
+  assert.equal(readError.env.state.canvases, 0);
+
+  const aborted = await run({ mode: 'abort' }, 'x');
+  assert.equal(aborted.ok, false);
+  assert.match(aborted.err.message, /^导入失败：读取图片已取消/);
+  assert.equal(aborted.image.state.constructed, 0);
+  assert.equal(aborted.env.state.canvases, 0);
+
+  const thrown = await run({ mode: 'throw' }, 'x');
+  assert.equal(thrown.ok, false);
+  assert.match(thrown.err.message, /^导入失败：读取图片失败，请重试/);
+  assert.equal(thrown.env.state.canvases, 0);
+
+  const notString = await run({}, 123);
+  assert.equal(notString.ok, false);
+  assert.match(notString.err.message, /^导入失败：读取图片失败，请重试/);
+  assert.equal(notString.env.state.canvases, 0);
+
+  const empty = await run({}, '');
+  assert.equal(empty.ok, false);
+  assert.match(empty.err.message, /^导入失败：读取图片失败，请重试/);
+  assert.equal(empty.env.state.canvases, 0);
+});
+
+test('importImageFile reports image decode failures and skips the canvas', async () => {
+  const file = { type: 'image/png', size: 100 };
+  const reader = fakeFileReader('data:image/png;base64,QUJD');
+
+  const broken = fakeImage({ fail: true });
+  const env1 = fakeImportDoc();
+  await assert.rejects(
+    () => I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: broken.Img, doc: env1.doc }),
+    /^Error: 导入失败：图片无法解码/,
+  );
+  assert.equal(env1.state.canvases, 0);
+
+  const empty = fakeImage({ width: 0, height: 0 });
+  const env2 = fakeImportDoc();
+  await assert.rejects(
+    () => I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: empty.Img, doc: env2.doc }),
+    /^Error: 导入失败：图片无法解码/,
+  );
+  assert.equal(env2.state.canvases, 0);
+});
+
+test('importImageFile reports canvas processing errors and invalid encoded data', async () => {
+  const file = { type: 'image/png', size: 100 };
+  const reader = fakeFileReader('data:image/png;base64,QUJD');
+
+  const noContext = fakeImportDoc();
+  noContext.state.contextMissing = true;
+  await assert.rejects(
+    () => I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: fakeImage().Img, doc: noContext.doc }),
+    /^Error: 导入失败：图片处理失败，请重试/,
+  );
+
+  const encodeThrows = fakeImportDoc();
+  encodeThrows.state.encodeThrows = true;
+  await assert.rejects(
+    () => I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: fakeImage().Img, doc: encodeThrows.doc }),
+    /^Error: 导入失败：图片处理失败，请重试/,
+  );
+
+  const badUrl = fakeImportDoc();
+  badUrl.state.encodeResult = 'data:text/plain;base64,QUJD';
+  await assert.rejects(
+    () => I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: fakeImage().Img, doc: badUrl.doc }),
+    /^Error: 导入失败：无法生成有效的图片数据/,
+  );
+
+  const drawThrows = fakeImportDoc();
+  drawThrows.state.drawThrows = true;
+  await assert.rejects(
+    () => I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: fakeImage().Img, doc: drawThrows.doc }),
+    /^Error: 导入失败：图片无法解码/,
+  );
+  assert.equal(drawThrows.state.encodeArgs.length, 0);
+});
+
+test('importImageFile reports missing browser APIs with Chinese errors', async () => {
+  const file = { type: 'image/png', size: 100 };
+  await assert.rejects(
+    () => I.importImageFile(file, { FileReaderImpl: null, ImageImpl: fakeImage().Img, doc: fakeImportDoc().doc }),
+    /^Error: 导入失败：当前环境不支持读取图片/,
+  );
+  await assert.rejects(
+    () => I.importImageFile(file, { FileReaderImpl: fakeFileReader('data:image/png;base64,QUJD').FR, ImageImpl: null, doc: fakeImportDoc().doc }),
+    /^Error: 导入失败：当前环境不支持解码图片/,
+  );
+  await assert.rejects(
+    () => I.importImageFile(file, {
+      FileReaderImpl: fakeFileReader('data:image/png;base64,QUJD').FR,
+      ImageImpl: fakeImage().Img,
+      doc: null,
+    }),
+    /^Error: 导入失败：图片处理失败，请重试/,
+  );
+});
+
+test('importImageFile never produces an attachment on failure', async () => {
+  const file = { type: 'image/png', size: 100 };
+  const reader = fakeFileReader('x', { mode: 'error' });
+  let value = null;
+  try {
+    value = await I.importImageFile(file, { FileReaderImpl: reader.FR, ImageImpl: fakeImage().Img, doc: fakeImportDoc().doc });
+  } catch {
+    value = null;
+  }
+  assert.equal(value, null);
+});
+
+test('panel wires the import button and hidden image file input without changing send controls', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'panel.mjs'), 'utf8');
+  assert.match(src, /import \{ IMPORT_ACCEPT \} from '\.\/import\.mjs'/);
+  assert.match(src, /'aria-label': '导入图片'/);
+  assert.match(src, /accept: IMPORT_ACCEPT/);
+  assert.match(src, /type: 'file'/);
+  assert.match(src, /saia-file-input/);
+  assert.match(src, /importImageFromFile/);
+  assert.match(src, /this\.importBtn\.disabled = busy;/);
+  assert.match(src, /this\.fileInput\.click\(\)/);
+  assert.match(src, /this\.fileInput\.value = ''/);
+  assert.match(src, /this\.toolsEl\.hidden = false;/);
+  assert.equal(/this\.toolsEl\.hidden = !showFull/.test(src), false);
+  assert.match(src, /void this\.plugin\.sendCurrentDraft\(\);/);
+  assert.match(src, /this\.sendBtn\.disabled = !state\.ok;/);
+  assert.match(src, /this\.sendBtn\.textContent = busy \? '发送中…' : '发送';/);
+});
+
+test('plugin exposes importImageFromFile and guards stale imports', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'plugin.mjs'), 'utf8');
+  assert.match(src, /import \{ importImageFile \} from '\.\/import\.mjs'/);
+  assert.match(src, /async importImageFromFile\(file\)/);
+  assert.match(src, /_importSeq/);
+  assert.match(src, /attachment = await importImageFile\(file, \{ doc \}\)/);
+  assert.match(src, /this\.pendingAttachment = attachment;/);
+  assert.match(src, /startsWith\('导入失败'\)/);
+  const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+  assert.match(css, /\.saia-file-input\s*\{\s*display:\s*none;\s*\}/);
+});
+
+test('request timeout constant stays unchanged at 120 seconds', () => {
+  assert.equal(A.REQUEST_TIMEOUT_MS, 120000);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'chat.mjs'), 'utf8');
+  assert.match(src, /export const REQUEST_TIMEOUT_MS = 120000;/);
+  const pluginSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'plugin.mjs'), 'utf8');
+  assert.match(pluginSrc, /请求超时（120 秒）/);
 });
