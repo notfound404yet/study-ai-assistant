@@ -4,18 +4,43 @@ import { copyText, createEl } from './dom.mjs';
 import {
   SWIPE_CLOSE_DURATION_MS,
   SWIPE_CLOSE_TIMEOUT_MS,
+  SWIPE_VELOCITY_WINDOW_MS,
   SWIPE_ZONE_WIDTH,
   buildCollapseKeyframes,
   clampSwipeShift,
   computeCollapseShift,
+  computeSwipeVelocity,
   hasOutwardIntent,
-  isCollapseSwipe,
   isInSwipeZone,
+  isSwipeExitComplete,
   isVerticalIntent,
   normalizeSide,
+  shouldCollapseSwipe,
 } from './swipe.mjs';
 
 const SWIPE_INTERACTIVE_SELECTOR = 'textarea, input, select, button, a, label, [contenteditable=""], [contenteditable="true"], [role="button"]';
+
+function swipeEventTime(e) {
+  if (e && typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp)) return e.timeStamp;
+  try {
+    if (typeof performance !== 'undefined' && typeof performance.now === 'function') return performance.now();
+  } catch {
+    // fall back to Date.now below
+  }
+  return Date.now();
+}
+
+function appendSwipeSample(s, e) {
+  if (!s || !e || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+  if (!Array.isArray(s.samples)) s.samples = [];
+  const list = s.samples;
+  const last = list[list.length - 1];
+  if (last && last.x === e.clientX && last.y === e.clientY) return;
+  const t = swipeEventTime(e);
+  list.push({ t, x: e.clientX, y: e.clientY });
+  const cutoff = t - SWIPE_VELOCITY_WINDOW_MS;
+  while (list.length > 2 && list[0].t < cutoff) list.shift();
+}
 
 function setButtonIcon(btn, iconId, fallbackText, cls) {
   let ok = false;
@@ -282,6 +307,7 @@ export class ChatPanel {
       dx: 0,
       dy: 0,
       captured: false,
+      samples: [{ t: swipeEventTime(e), x: e.clientX, y: e.clientY }],
     };
   }
 
@@ -292,6 +318,7 @@ export class ChatPanel {
     const dy = e.clientY - s.startY;
     s.dx = dx;
     s.dy = dy;
+    appendSwipeSample(s, e);
     if (!s.captured) {
       if (isVerticalIntent(dx, dy)) {
         this.cancelSwipe();
@@ -319,7 +346,9 @@ export class ChatPanel {
     const dy = Number.isFinite(e.clientY) ? e.clientY - s.startY : s.dy;
     s.dx = dx;
     s.dy = dy;
-    const shouldClose = !cancelled && isCollapseSwipe(s.side, dx, dy);
+    appendSwipeSample(s, e);
+    const velocity = computeSwipeVelocity(s.samples, { endTime: swipeEventTime(e) });
+    const shouldClose = !cancelled && shouldCollapseSwipe(s.side, dx, dy, velocity);
     if (!shouldClose) {
       this.cancelSwipe();
       return;
@@ -361,8 +390,13 @@ export class ChatPanel {
       width = 0;
     }
     if (!(width > 0)) width = this.panelEl.offsetWidth;
-    const toShift = computeCollapseShift(side, width);
     const from = Number.isFinite(fromShift) ? fromShift : 0;
+    if (isSwipeExitComplete(side, from, width)) {
+      this.resetSwipeStyles();
+      if (!this.destroyed && this.plugin && typeof this.plugin.closePanel === 'function') this.plugin.closePanel();
+      return;
+    }
+    const toShift = computeCollapseShift(side, width);
     this.panelEl.classList.remove('is-swiping');
     this.panelEl.classList.add('is-closing-swipe');
     this.panelEl.style.transform = '';

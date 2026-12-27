@@ -11,7 +11,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(here, 'manifest.json'), 'u
 const notices = fs.readFileSync(path.join(here, 'THIRD_PARTY_NOTICES.md'), 'utf8');
 const banner = `/*
  * study-ai-assistant ${manifest.version}
- * Bundles html2canvas 1.4.1 (MIT, https://github.com/niklasvh/html2canvas)
+ * Bundles SnapDOM 3.11.1 (MIT, https://github.com/zumerlab/snapdom)
 ${notices.split(/\r?\n/).map((line) => ` * ${line}`).join('\n')}
  */`;
 

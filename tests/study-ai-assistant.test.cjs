@@ -1119,12 +1119,16 @@ test('swipe intent helpers separate vertical scroll from outward horizontal drag
   assert.equal(S.hasOutwardIntent('left', 15, 0), false);
   assert.equal(S.hasOutwardIntent('left', -15, 20), false);
   assert.equal(S.hasOutwardIntent('right', 15, 0.5), true);
-  assert.equal(S.clampSwipeShift('right', 200), 96);
+  assert.equal(S.clampSwipeShift('right', 200), 200);
   assert.equal(S.clampSwipeShift('right', 30), 30);
   assert.equal(S.clampSwipeShift('right', -50), 0);
   assert.equal(S.clampSwipeShift('left', -30), -30);
-  assert.equal(S.clampSwipeShift('left', -200), -96);
+  assert.equal(S.clampSwipeShift('left', -200), -200);
   assert.equal(S.clampSwipeShift('left', 20), 0);
+  assert.equal(S.clampSwipeShift('right', 5000), 5000);
+  assert.equal(S.clampSwipeShift('left', -5000), -5000);
+  assert.equal(S.clampSwipeShift('right', NaN), 0);
+  assert.equal(S.clampSwipeShift('left', null), 0);
 });
 
 test('describeHttpError explains HTTP 402 balance exhaustion without leaking keys', () => {
@@ -1191,8 +1195,9 @@ test('computeCollapseShift moves the panel fully past its own edge for both side
   assert.equal(S.computeCollapseShift(null, 300), 324);
   assert.equal(S.computeCollapseShift('right', 360, -10), 384);
   assert.equal(S.computeCollapseShift('right', 360, NaN), 384);
-  assert.ok(S.computeCollapseShift('right', 360) > S.SWIPE_MAX_SHIFT);
-  assert.ok(S.computeCollapseShift('left', 360) < -S.SWIPE_MAX_SHIFT);
+  assert.equal('SWIPE_MAX_SHIFT' in S, false);
+  assert.ok(S.computeCollapseShift('right', 360) > 360);
+  assert.ok(S.computeCollapseShift('left', 360) < -360);
 });
 
 test('buildCollapseKeyframes animates from the drag offset to the exit shift', () => {
@@ -1220,58 +1225,174 @@ test('panel swipe close uses WAAPI exit animation with timeout fallback', () => 
   assert.match(src, /this\.later\(finish, SWIPE_CLOSE_TIMEOUT_MS\)/);
   const cancelBody = src.slice(src.indexOf('  cancelSwipe() {'), src.indexOf('  handleInputKeyDown(e) {'));
   assert.match(cancelBody, /stopSwipeAnimation\(\)/);
+  assert.match(src, /isSwipeExitComplete\(side, from, width\)/);
+  assert.match(src, /computeSwipeVelocity\(s\.samples/);
+  assert.match(src, /shouldCollapseSwipe\(s\.side, dx, dy, velocity\)/);
+  assert.match(src, /appendSwipeSample\(s, e\)/);
+  assert.equal(/SWIPE_MAX_SHIFT/.test(src), false);
+  const swipeSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'swipe.mjs'), 'utf8');
+  assert.equal(/SWIPE_MAX_SHIFT/.test(swipeSrc), false);
 });
 
-/* ================= 0.4.0: capture fidelity and performance ================= */
+/* ================= 0.5.0: swipe follow, velocity close and exit ================= */
 
-test('capture options prefer foreignObject rendering with a 3s image timeout', () => {
-  assert.equal(K.CAPTURE_IMAGE_TIMEOUT_MS, 3000);
-  const opts = K.buildCaptureOptions({
-    x: 10,
-    y: 20,
-    width: 800,
-    height: 600,
-    windowWidth: 1024,
-    windowHeight: 768,
-    scrollX: 0,
-    scrollY: 40,
-    scale: 2,
-    backgroundColor: '#ffffff',
-    ignoreElements: () => false,
-    onclone: () => {},
-  });
-  assert.equal(opts.foreignObjectRendering, true);
-  assert.equal(opts.imageTimeout, 3000);
-  assert.equal(opts.scale, 2);
-  assert.equal(opts.useCORS, true);
-  assert.equal(opts.allowTaint, false);
-  assert.equal(opts.logging, false);
-  assert.equal(opts.width, 800);
-  assert.equal(opts.height, 600);
-  assert.equal(typeof opts.ignoreElements, 'function');
-  assert.equal(typeof opts.onclone, 'function');
-  const fb = K.buildFallbackCaptureOptions(opts);
-  assert.notEqual(fb, opts);
-  assert.equal(fb.foreignObjectRendering, false);
-  assert.equal(fb.imageTimeout, 3000);
-  assert.equal(fb.scale, 2);
-  assert.equal(opts.foreignObjectRendering, true);
-  assert.equal(K.buildFallbackCaptureOptions(null), null);
+test('swipe constants expose the unclamped follow and fast-close thresholds', () => {
+  assert.equal(S.SWIPE_FAST_VELOCITY, 0.45);
+  assert.ok(S.SWIPE_VELOCITY_WINDOW_MS >= 100 && S.SWIPE_VELOCITY_WINDOW_MS <= 150);
+  assert.equal(S.SWIPE_VERTICAL_SLOP, 12);
+  assert.ok(S.SWIPE_INTENT_DISTANCE > 0 && S.SWIPE_MIN_DISTANCE === 64);
+  for (const key of Object.keys(S)) assert.notEqual(key, 'SWIPE_MAX_SHIFT');
 });
 
-test('fallback policy allows one canvas-renderer retry only after foreignObject failures', () => {
-  assert.equal(K.shouldFallbackToCanvasRenderer('foreignObject', 'encode'), true);
-  assert.equal(K.shouldFallbackToCanvasRenderer('foreignObject', 'error'), true);
-  assert.equal(K.shouldFallbackToCanvasRenderer('foreignObject', 'invalid-canvas'), true);
-  assert.equal(K.shouldFallbackToCanvasRenderer('foreignObject', 'timeout'), false);
-  assert.equal(K.shouldFallbackToCanvasRenderer('canvas', 'encode'), false);
-  assert.equal(K.shouldFallbackToCanvasRenderer('canvas', 'error'), false);
-  assert.equal(K.isValidCaptureCanvas({ width: 800, height: 600 }), true);
-  assert.equal(K.isValidCaptureCanvas({ width: 0, height: 600 }), false);
-  assert.equal(K.isValidCaptureCanvas(null), false);
-  assert.equal(K.isValidCaptureDataUrl('data:image/png;base64,AAAA'), true);
-  assert.equal(K.isValidCaptureDataUrl(''), false);
+test('clampSwipeShift tracks the outward drag without any upper limit', () => {
+  assert.equal(S.clampSwipeShift('right', 0), 0);
+  assert.equal(S.clampSwipeShift('left', 0), 0);
+  for (const dx of [1, 30, 64, 96, 97, 200, 5000]) {
+    assert.equal(S.clampSwipeShift('right', dx), dx);
+    assert.equal(S.clampSwipeShift('left', -dx), -dx);
+    assert.equal(S.clampSwipeShift('right', -dx), 0);
+    assert.equal(S.clampSwipeShift('left', dx), 0);
+  }
+  assert.equal(S.clampSwipeShift('right', NaN), 0);
+  assert.equal(S.clampSwipeShift('left', undefined), 0);
+  assert.equal(S.clampSwipeShift('right', Infinity), 0);
 });
+
+test('computeSwipeVelocity estimates velocity from a recent window using interval medians', () => {
+  const steady = S.computeSwipeVelocity([
+    { t: 0, x: 0, y: 0 },
+    { t: 20, x: 20, y: 0 },
+    { t: 40, x: 40, y: 0 },
+    { t: 60, x: 60, y: 0 },
+  ]);
+  close(steady.vx, 1);
+  assert.equal(steady.vy, 0);
+  assert.equal(steady.spanMs, 60);
+  assert.equal(steady.sampleCount, 4);
+
+  const leftward = S.computeSwipeVelocity([
+    { t: 0, x: 400, y: 10 },
+    { t: 50, x: 350, y: 0 },
+  ]);
+  close(leftward.vx, -1);
+  close(leftward.vy, -0.2);
+
+  const spike = S.computeSwipeVelocity([
+    { t: 0, x: 0, y: 0 },
+    { t: 16, x: 16, y: 0 },
+    { t: 32, x: 100, y: 0 },
+    { t: 48, x: 48, y: 0 },
+    { t: 64, x: 64, y: 0 },
+  ]);
+  close(spike.vx, 1);
+  assert.equal(spike.sampleCount, 5);
+
+  const stale = S.computeSwipeVelocity([
+    { t: 0, x: 0, y: 0 },
+    { t: 10, x: 100, y: 0 },
+    { t: 400, x: 100, y: 0 },
+  ], { endTime: 400 });
+  assert.equal(stale.vx, 0);
+  assert.equal(stale.sampleCount, 1);
+
+  const clamped = S.computeSwipeVelocity([
+    { t: 0, x: 0, y: 0 },
+    { t: 10, x: 100, y: 0 },
+    { t: 400, x: 100, y: 0 },
+  ], { endTime: 20, windowMs: 120 });
+  close(clamped.vx, 10);
+  assert.equal(clamped.sampleCount, 2);
+
+  assert.deepEqual(S.computeSwipeVelocity([]), { vx: 0, vy: 0, spanMs: 0, sampleCount: 0 });
+  assert.deepEqual(S.computeSwipeVelocity(null), { vx: 0, vy: 0, spanMs: 0, sampleCount: 0 });
+  assert.deepEqual(S.computeSwipeVelocity([{ t: 0, x: 5, y: 5 }]), { vx: 0, vy: 0, spanMs: 0, sampleCount: 1 });
+
+  const filtered = S.computeSwipeVelocity([
+    { t: 0, x: 0, y: 0 },
+    { t: NaN, x: 10, y: 0 },
+    { t: 10, x: NaN, y: 0 },
+    null,
+    { t: 20, x: 20, y: 0 },
+  ]);
+  close(filtered.vx, 1);
+  assert.equal(filtered.sampleCount, 2);
+
+  const sameTime = S.computeSwipeVelocity([
+    { t: 0, x: 0, y: 0 },
+    { t: 0, x: 50, y: 0 },
+  ]);
+  assert.equal(sameTime.vx, 0);
+  assert.equal(sameTime.spanMs, 0);
+
+  const unsorted = S.computeSwipeVelocity([
+    { t: 40, x: 40, y: 0 },
+    { t: 0, x: 0, y: 0 },
+    { t: 20, x: 20, y: 0 },
+  ]);
+  close(unsorted.vx, 1);
+});
+
+test('isFastCollapseSwipe accepts outward horizontal flicks and rejects reverse or vertical ones', () => {
+  const v = (vx, vy = 0) => ({ vx, vy });
+  assert.equal(S.isFastCollapseSwipe('right', 30, 0, v(0.6)), true);
+  assert.equal(S.isFastCollapseSwipe('left', -30, 0, v(-0.6)), true);
+  assert.equal(S.isFastCollapseSwipe('right', 20, 0, v(0.45)), true);
+  assert.equal(S.isFastCollapseSwipe('right', 20, 0, v(0.44)), false);
+  assert.equal(S.isFastCollapseSwipe('left', -20, 0, v(-0.45)), true);
+  assert.equal(S.isFastCollapseSwipe('left', -20, 0, v(-0.44)), false);
+  assert.equal(S.isFastCollapseSwipe('right', 30, 0, v(-0.8)), false);
+  assert.equal(S.isFastCollapseSwipe('left', -30, 0, v(0.8)), false);
+  assert.equal(S.isFastCollapseSwipe('right', 30, 10, v(0.8, 0.6)), false);
+  assert.equal(S.isFastCollapseSwipe('right', 30, 10, v(0.8, 0.5)), true);
+  assert.equal(S.isFastCollapseSwipe('right', 30, 0, v(0.6, -0.9)), false);
+  assert.equal(S.isFastCollapseSwipe('left', -30, 0, v(-0.8, -0.6)), false);
+  assert.equal(S.isFastCollapseSwipe('left', -30, 0, v(-0.8, 0.5)), true);
+  assert.equal(S.isFastCollapseSwipe('right', -5, 0, v(0.8)), false);
+  assert.equal(S.isFastCollapseSwipe('left', 5, 0, v(-0.8)), false);
+  assert.equal(S.isFastCollapseSwipe('right', 0, 0, v(0.8)), true);
+  assert.equal(S.isFastCollapseSwipe('right', 30, 0, null), false);
+  assert.equal(S.isFastCollapseSwipe('right', 30, 0, { vx: NaN, vy: 0 }), false);
+  assert.equal(S.isFastCollapseSwipe('right', NaN, 0, v(0.8)), false);
+  assert.equal(S.isFastCollapseSwipe('right', 30, 0, v(0.6), { minVelocity: 0.7 }), false);
+  assert.equal(S.isFastCollapseSwipe('right', 30, 0, v(0.6), { ratio: 1 }), true);
+  assert.equal(S.isFastCollapseSwipe('right', 30, 0, v(0.8, 0.6), { ratio: 1 }), true);
+});
+
+test('shouldCollapseSwipe combines slow distance drags with fast flicks and ignores reverse or vertical ones', () => {
+  const slow = { vx: 0.2, vy: 0 };
+  assert.equal(S.shouldCollapseSwipe('right', 64, 0, slow), true);
+  assert.equal(S.shouldCollapseSwipe('right', 63, 0, slow), false);
+  assert.equal(S.shouldCollapseSwipe('left', -64, 0, slow), true);
+  assert.equal(S.shouldCollapseSwipe('left', -63, 0, slow), false);
+  const fast = { vx: 0.6, vy: 0 };
+  assert.equal(S.shouldCollapseSwipe('right', 20, 0, fast), true);
+  assert.equal(S.shouldCollapseSwipe('left', -20, 0, { vx: -0.6, vy: 0 }), true);
+  assert.equal(S.shouldCollapseSwipe('right', -70, 0, { vx: -0.9, vy: 0 }), false);
+  assert.equal(S.shouldCollapseSwipe('left', 70, 0, { vx: 0.9, vy: 0 }), false);
+  assert.equal(S.shouldCollapseSwipe('right', 5, 40, { vx: 0.1, vy: 1.2 }), false);
+  assert.equal(S.shouldCollapseSwipe('right', 40, 40, { vx: 0.6, vy: 1.2 }), false);
+  assert.equal(S.shouldCollapseSwipe('right', 20, 0, undefined), false);
+});
+
+test('isSwipeExitComplete detects when the panel has already left the viewport', () => {
+  assert.equal(S.isSwipeExitComplete('right', 384, 360), true);
+  assert.equal(S.isSwipeExitComplete('right', 383.9, 360), false);
+  assert.equal(S.isSwipeExitComplete('right', 400, 360), true);
+  assert.equal(S.isSwipeExitComplete('right', 0, 360), false);
+  assert.equal(S.isSwipeExitComplete('right', -400, 360), false);
+  assert.equal(S.isSwipeExitComplete('left', -384, 360), true);
+  assert.equal(S.isSwipeExitComplete('left', -383, 360), false);
+  assert.equal(S.isSwipeExitComplete('left', 384, 360), false);
+  assert.equal(S.isSwipeExitComplete('right', 344, 0), true);
+  assert.equal(S.isSwipeExitComplete('right', 343, 0), false);
+  assert.equal(S.isSwipeExitComplete('left', -344, NaN), true);
+  assert.equal(S.isSwipeExitComplete('right', 380, 360, 40), false);
+  assert.equal(S.isSwipeExitComplete('right', 400, 360, 40), true);
+  assert.equal(S.isSwipeExitComplete('right', 384, 360, NaN), true);
+  assert.equal(S.isSwipeExitComplete('right', NaN, 360), false);
+});
+
+/* ================= 0.5.0: SnapDOM capture ================= */
 
 function fakeCaptureEnv() {
   const win = {
@@ -1299,101 +1420,372 @@ function fakeCanvas(encode) {
   return canvas;
 }
 
-test('captureViewport encodes the full image once and requests foreignObject rendering', async () => {
+function fakeSnapdomResult(canvas, warnings = []) {
+  const result = {
+    warnings,
+    toCanvasCalls: 0,
+    toPngCalls: 0,
+    toCanvas() {
+      result.toCanvasCalls += 1;
+      return Promise.resolve(canvas);
+    },
+    toPng() {
+      result.toPngCalls += 1;
+      return Promise.resolve('data:image/png;base64,UE5H');
+    },
+  };
+  return result;
+}
+
+test('capture uses SnapDOM as its single renderer with no legacy fallback code', () => {
+  assert.equal(K.CAPTURE_RENDERER, 'snapdom');
+  assert.equal(K.CAPTURE_IGNORE_SELECTOR, '[data-saia-root]');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'capture.mjs'), 'utf8');
+  assert.match(src, /import \{ snapdom \} from '@zumer\/snapdom'/);
+  assert.match(src, /result\.toCanvas\(\)/);
+  assert.equal(/html2canvas|foreignObject|buildFallbackCaptureOptions|shouldFallbackToCanvasRenderer|CAPTURE_FALLBACK_LIMITATION|buildCaptureOptions/.test(src), false);
+});
+
+test('buildSnapdomOptions configures the viewport SnapDOM capture', () => {
+  const ignoreRoot = { nodeName: 'DIV' };
+  ignoreRoot.contains = (el) => !!(el && el.child === true);
+  const opts = K.buildSnapdomOptions({
+    scale: 2,
+    backgroundColor: 'rgb(250, 250, 250)',
+    ignoreRoot,
+  });
+  assert.equal(opts.engine, 'svg');
+  assert.equal(opts.clip, 'viewport');
+  assert.equal(opts.dpr, 2);
+  assert.equal(opts.backgroundColor, 'rgb(250, 250, 250)');
+  assert.equal(opts.excludeMode, 'remove');
+  assert.equal(opts.fast, 'auto');
+  assert.equal(opts.compress, true);
+  assert.equal(opts.embedFonts, 'auto');
+  assert.equal(opts.cache, 'soft');
+  assert.ok(Array.isArray(opts.exclude));
+  assert.equal(opts.exclude.length, 2);
+  assert.equal(opts.exclude[0], '[data-saia-root]');
+  assert.equal(typeof opts.exclude[1], 'function');
+  const predicate = opts.exclude[1];
+  assert.equal(predicate(ignoreRoot), true);
+  assert.equal(predicate({ child: true }), true);
+  assert.equal(predicate({ child: false }), false);
+  assert.equal(predicate(null), false);
+
+  const bare = { nodeName: 'DIV' };
+  const bareOpts = K.buildSnapdomOptions({ scale: NaN, backgroundColor: '', ignoreRoot: bare });
+  assert.equal(bareOpts.dpr, 1);
+  assert.equal(bareOpts.backgroundColor, '#ffffff');
+  assert.equal(bareOpts.exclude[1](bare), true);
+  assert.equal(bareOpts.exclude[1]({ nodeName: 'SPAN' }), false);
+
+  const noRoot = K.buildSnapdomOptions(null);
+  assert.equal(noRoot.dpr, 1);
+  assert.equal(noRoot.backgroundColor, '#ffffff');
+  assert.deepEqual(noRoot.exclude, ['[data-saia-root]']);
+  assert.equal(K.buildSnapdomOptions({ scale: -3 }).dpr, 1);
+  assert.equal(K.buildSnapdomOptions({ scale: 0.75 }).dpr, 0.75);
+});
+
+test('mapSnapdomWarnings maps codes to static safe details and counts duplicates', () => {
+  assert.deepEqual(K.mapSnapdomWarnings([]), []);
+  assert.deepEqual(K.mapSnapdomWarnings(undefined), []);
+  assert.deepEqual(K.mapSnapdomWarnings('oops'), []);
+  const secretUrl = 'https://secret.example/path?token=sk-secret-123456';
+  const mapped = K.mapSnapdomWarnings([
+    { code: 'image-fallback', message: secretUrl, detail: { url: secretUrl, token: 'sk-secret-123456' } },
+    { code: 'image-fallback', message: 'another https://secret.example/a' },
+    { code: 'canvas-tainted', message: secretUrl },
+    { code: 'unknown-thing', message: secretUrl },
+    { code: '<script>', message: secretUrl },
+    null,
+    'image-fallback',
+  ]);
+  assert.equal(mapped.length, 4);
+  const image = mapped.find((x) => x.type === 'image-fallback');
+  assert.equal(image.count, 2);
+  assert.equal(typeof image.detail, 'string');
+  assert.ok(image.detail.length > 0);
+  assert.equal(image.detail.includes('http'), false);
+  const tainted = mapped.find((x) => x.type === 'canvas-tainted');
+  assert.equal(tainted.count, 1);
+  const unknown = mapped.find((x) => x.type === 'unknown-thing');
+  assert.equal(unknown.count, 1);
+  assert.equal(mapped.find((x) => x.type === 'render-warning').count, 1);
+  const json = JSON.stringify(mapped);
+  for (const bad of ['http', 'secret', 'token', 'sk-', '<script>']) assert.equal(json.includes(bad), false);
+  const text = K.describeLimitations(mapped);
+  assert.ok(text.includes('（2 处）'));
+  for (const bad of ['http', 'secret', 'token', 'sk-', '兼容', '回退']) assert.equal(text.includes(bad), false);
+  assert.equal(K.describeLimitations([]), '');
+});
+
+test('sanitizeCaptureError redacts URLs, tokens and data URLs before truncating', () => {
+  assert.equal(K.sanitizeCaptureError(''), '截图失败：未知错误');
+  assert.equal(K.sanitizeCaptureError(null), '截图失败：未知错误');
+  assert.equal(K.sanitizeCaptureError(new Error('')), '截图失败：未知错误');
+  assert.equal(K.sanitizeCaptureError('render boom'), '截图失败：render boom');
+  assert.equal(K.sanitizeCaptureError('截图失败：未生成有效的图像'), '截图失败：未生成有效的图像');
+  const leak = K.sanitizeCaptureError(new Error('Failed loading https://secret.example/a?token=abc123 sk-secret-123456'));
+  assert.match(leak, /^截图失败：/);
+  assert.equal(leak.includes('https://'), false);
+  assert.equal(leak.includes('secret.example'), false);
+  assert.equal(leak.includes('abc123'), false);
+  assert.equal(leak.includes('sk-secret-123456'), false);
+  assert.ok(leak.includes('[链接已隐藏]'));
+  const data = K.sanitizeCaptureError(new Error('bad data:image/png;base64,QUJDREVG'));
+  assert.equal(data.includes('QUJDREVG'), false);
+  assert.ok(data.includes('[资源已隐藏]'));
+  const token = K.sanitizeCaptureError(new Error('fetch failed token=abc123secret api_key=sk-123456'));
+  assert.equal(token.includes('abc123secret'), false);
+  assert.equal(token.includes('sk-123456'), false);
+  const long = K.sanitizeCaptureError('x'.repeat(500));
+  assert.equal(long.length, '截图失败：'.length + 200 + 1);
+  assert.ok(long.endsWith('…'));
+});
+
+test('captureViewport renders once through SnapDOM, excludes the assistant root and encodes once', async () => {
   const env = fakeCaptureEnv();
-  const calls = [];
+  const ignoreRoot = { nodeName: 'DIV' };
+  ignoreRoot.contains = (el) => !!(el && el.child === true);
   const canvas = fakeCanvas();
+  const fake = fakeSnapdomResult(canvas);
+  const calls = [];
   const result = await K.captureViewport({
     ...env,
-    html2canvasImpl: (el, options) => {
-      calls.push(options);
-      return Promise.resolve(canvas);
+    ignoreRoot,
+    snapdomImpl: (el, options) => {
+      calls.push({ el, options });
+      return Promise.resolve(fake);
     },
   });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].foreignObjectRendering, true);
-  assert.equal(calls[0].imageTimeout, 3000);
-  assert.equal(calls[0].allowTaint, false);
-  assert.equal(calls[0].useCORS, true);
+  assert.equal(calls[0].el, env.doc.body);
+  const opts = calls[0].options;
+  assert.equal(opts.engine, 'svg');
+  assert.equal(opts.clip, 'viewport');
+  assert.equal(opts.dpr, G.computeCaptureScale(1000, 800, 1));
+  assert.equal(opts.dpr, 1);
+  assert.equal(opts.backgroundColor, 'rgb(255, 255, 255)');
+  assert.equal(opts.excludeMode, 'remove');
+  assert.equal(opts.fast, 'auto');
+  assert.equal(opts.compress, true);
+  assert.equal(opts.embedFonts, 'auto');
+  assert.equal(opts.cache, 'soft');
+  assert.equal(opts.exclude[0], '[data-saia-root]');
+  const predicate = opts.exclude[1];
+  assert.equal(predicate(ignoreRoot), true);
+  assert.equal(predicate({ child: true }), true);
+  assert.equal(predicate({ child: false }), false);
+  assert.equal(predicate(null), false);
+  assert.equal(fake.toCanvasCalls, 1);
+  assert.equal(fake.toPngCalls, 0);
   assert.equal(canvas.encodeCalls, 1);
-  assert.equal(result.dataUrl, 'data:image/png;base64,QUJD');
   assert.equal(result.canvas, canvas);
-  assert.equal(result.renderer, 'foreignObject');
+  assert.equal(result.dataUrl, 'data:image/png;base64,QUJD');
+  assert.equal(result.renderer, 'snapdom');
   assert.deepEqual(result.limitations, []);
+  assert.equal(result.scale, 1);
   assert.deepEqual(result.viewRect, { left: 0, top: 0, width: 1000, height: 800 });
+  assert.equal(K.describeLimitations(result.limitations), '');
 });
 
-test('captureViewport falls back once when foreignObject encoding fails and reuses encoded data', async () => {
+test('captureViewport derives dpr from computeCaptureScale and keeps capture limits', async () => {
   const env = fakeCaptureEnv();
-  const attempts = [];
-  const tainted = fakeCanvas(() => {
-    throw new Error('Tainted canvases may not be exported');
-  });
-  const fallback = fakeCanvas(() => 'data:image/png;base64,RkFMTA==');
-  const result = await K.captureViewport({
+  let seen = null;
+  const run = (extra) => K.captureViewport({
     ...env,
-    html2canvasImpl: (el, options) => {
-      attempts.push(options.foreignObjectRendering);
-      return Promise.resolve(attempts.length === 1 ? tainted : fallback);
+    ...extra,
+    snapdomImpl: (el, options) => {
+      seen = options;
+      return Promise.resolve(fakeSnapdomResult(fakeCanvas()));
     },
   });
-  assert.deepEqual(attempts, [true, false]);
-  assert.equal(tainted.encodeCalls, 1);
-  assert.equal(fallback.encodeCalls, 1);
-  assert.equal(result.renderer, 'canvas');
-  assert.equal(result.canvas, fallback);
-  assert.equal(result.dataUrl, 'data:image/png;base64,RkFMTA==');
-  assert.equal(result.limitations.length, 1);
-  assert.equal(result.limitations[0].type, K.CAPTURE_FALLBACK_LIMITATION);
-  assert.match(K.describeLimitations(result.limitations), /\u56de\u9000/);
+  await run({ win: { ...env.win, devicePixelRatio: 2 } });
+  assert.equal(seen.dpr, 2);
+  assert.equal(G.CAPTURE_LIMITS.maxSide, 2560);
+  assert.equal(G.CAPTURE_LIMITS.maxPixels, 4500000);
+  await run({ win: { ...env.win, devicePixelRatio: 8 } });
+  assert.equal(seen.dpr, G.computeCaptureScale(1000, 800, 8));
+  assert.ok(seen.dpr < 4);
+  await run({ win: { ...env.win, devicePixelRatio: 2 }, viewRect: { left: 0, top: 0, width: 2000, height: 1500 } });
+  assert.equal(seen.dpr, G.computeCaptureScale(2000, 1500, 2));
+  assert.ok(seen.dpr < 2);
+  await run({ win: { ...env.win, devicePixelRatio: NaN } });
+  assert.equal(seen.dpr, 1);
 });
 
-test('captureViewport falls back when foreignObject rendering rejects', async () => {
+test('captureViewport turns SnapDOM warnings into static safe limitations', async () => {
   const env = fakeCaptureEnv();
-  const attempts = [];
-  const fallback = fakeCanvas();
+  const secretUrl = 'https://secret.example/path?token=sk-secret-123456';
+  const warnings = [
+    { code: 'image-fallback', message: `failed ${secretUrl}`, detail: { url: secretUrl, token: 'sk-secret-123456' } },
+    { code: 'image-fallback', message: `again ${secretUrl}` },
+    { code: 'weird-code', message: secretUrl },
+  ];
   const result = await K.captureViewport({
     ...env,
-    html2canvasImpl: (el, options) => {
-      attempts.push(options.foreignObjectRendering);
-      if (options.foreignObjectRendering) return Promise.reject(new Error('Unable to load SVG'));
-      return Promise.resolve(fallback);
-    },
+    snapdomImpl: () => Promise.resolve(fakeSnapdomResult(fakeCanvas(), warnings)),
   });
-  assert.deepEqual(attempts, [true, false]);
-  assert.equal(result.renderer, 'canvas');
-  assert.equal(result.limitations[0].type, K.CAPTURE_FALLBACK_LIMITATION);
-  assert.equal(fallback.encodeCalls, 1);
+  assert.equal(result.limitations.length, 2);
+  const image = result.limitations.find((x) => x.type === 'image-fallback');
+  assert.equal(image.count, 2);
+  assert.equal(typeof image.detail, 'string');
+  assert.equal(image.detail.includes('secret'), false);
+  const other = result.limitations.find((x) => x.type === 'weird-code');
+  assert.ok(other);
+  assert.equal(other.count, 1);
+  const serialized = JSON.stringify(result.limitations);
+  for (const bad of ['http', 'secret', 'token', 'sk-']) assert.equal(serialized.includes(bad), false);
+  const text = K.describeLimitations(result.limitations);
+  assert.ok(text.includes('（2 处）'));
+  for (const bad of ['http', 'secret', 'token', 'sk-', '兼容', '回退']) assert.equal(text.includes(bad), false);
 });
 
-test('captureViewport does not retry more than once when the canvas fallback also fails', async () => {
+test('captureViewport fails with a redacted error without a second render when SnapDOM rejects', async () => {
   const env = fakeCaptureEnv();
-  let attempts = 0;
+  let calls = 0;
   await assert.rejects(
     () => K.captureViewport({
       ...env,
-      html2canvasImpl: () => {
-        attempts += 1;
-        return Promise.reject(new Error('render boom'));
+      snapdomImpl: () => {
+        calls += 1;
+        return Promise.reject(new Error('Failed https://secret.example/a?token=abc123 sk-secret-123456'));
       },
     }),
-    /\u622a\u56fe\u5931\u8d25\uff1arender boom/,
+    (err) => {
+      assert.match(err.message, /^截图失败：/);
+      assert.equal(err.message.includes('http'), false);
+      assert.equal(err.message.includes('secret'), false);
+      assert.equal(err.message.includes('abc123'), false);
+      return true;
+    },
   );
-  assert.equal(attempts, 2);
-});
-
-test('captureViewport rejects an empty canvas from both renderers', async () => {
-  const env = fakeCaptureEnv();
-  let attempts = 0;
+  assert.equal(calls, 1);
+  let syncCalls = 0;
   await assert.rejects(
     () => K.captureViewport({
       ...env,
-      html2canvasImpl: () => {
-        attempts += 1;
-        return Promise.resolve({ width: 0, height: 0, toDataURL: () => 'data:image/png;base64,AAAA' });
+      snapdomImpl: () => {
+        syncCalls += 1;
+        throw new Error('sync boom https://secret.example/b');
       },
     }),
-    /\u622a\u56fe\u5931\u8d25\uff1a\u672a\u751f\u6210\u6709\u6548\u7684\u56fe\u50cf/,
+    (err) => /^截图失败：/.test(err.message) && !err.message.includes('secret.example'),
   );
-  assert.equal(attempts, 2);
+  assert.equal(syncCalls, 1);
+});
+
+test('captureViewport rejects missing or empty SnapDOM results without encoding', async () => {
+  const env = fakeCaptureEnv();
+  for (const bad of [null, undefined, {}, { toCanvas: 'nope' }]) {
+    let calls = 0;
+    await assert.rejects(
+      () => K.captureViewport({
+        ...env,
+        snapdomImpl: () => {
+          calls += 1;
+          return Promise.resolve(bad);
+        },
+      }),
+      /截图失败：未生成有效的图像/,
+    );
+    assert.equal(calls, 1);
+  }
+  const empty = fakeCanvas();
+  empty.width = 0;
+  empty.height = 0;
+  let canvasCalls = 0;
+  const fakeEmpty = {
+    warnings: [],
+    toCanvas() {
+      canvasCalls += 1;
+      return Promise.resolve(empty);
+    },
+  };
+  let snapCalls = 0;
+  await assert.rejects(
+    () => K.captureViewport({
+      ...env,
+      snapdomImpl: () => {
+        snapCalls += 1;
+        return Promise.resolve(fakeEmpty);
+      },
+    }),
+    /截图失败：未生成有效的图像/,
+  );
+  assert.equal(snapCalls, 1);
+  assert.equal(canvasCalls, 1);
+  assert.equal(empty.encodeCalls, 0);
+});
+
+test('captureViewport redacts toCanvas and encode failures and still renders only once', async () => {
+  const env = fakeCaptureEnv();
+  let snapCalls = 0;
+  const impl = (result) => () => {
+    snapCalls += 1;
+    return Promise.resolve(result);
+  };
+
+  let toCanvasCalls = 0;
+  const toCanvasRej = {
+    warnings: [],
+    toCanvas() {
+      toCanvasCalls += 1;
+      return Promise.reject(new Error('toCanvas boom https://secret.example/c?token=abc123'));
+    },
+  };
+  await assert.rejects(
+    () => K.captureViewport({ ...env, snapdomImpl: impl(toCanvasRej) }),
+    (err) => /^截图失败：/.test(err.message)
+      && !err.message.includes('secret.example')
+      && !err.message.includes('abc123')
+      && !err.message.includes('http'),
+  );
+  assert.equal(snapCalls, 1);
+  assert.equal(toCanvasCalls, 1);
+
+  snapCalls = 0;
+  const throwing = fakeCanvas(() => {
+    throw new Error('Tainted canvas https://secret.example/d sk-secret-123456');
+  });
+  await assert.rejects(
+    () => K.captureViewport({ ...env, snapdomImpl: impl(fakeSnapdomResult(throwing)) }),
+    (err) => /^截图失败：/.test(err.message) && !err.message.includes('secret') && !err.message.includes('http'),
+  );
+  assert.equal(snapCalls, 1);
+  assert.equal(throwing.encodeCalls, 1);
+
+  snapCalls = 0;
+  const blank = fakeCanvas(() => '');
+  await assert.rejects(
+    () => K.captureViewport({ ...env, snapdomImpl: impl(fakeSnapdomResult(blank)) }),
+    /截图失败：未生成有效的图像/,
+  );
+  assert.equal(snapCalls, 1);
+  assert.equal(blank.encodeCalls, 1);
+});
+
+test('captureViewport validates its context, viewport and renderer', async () => {
+  const env = fakeCaptureEnv();
+  await assert.rejects(() => K.captureViewport(), /截图失败：缺少页面上下文/);
+  await assert.rejects(() => K.captureViewport({ win: env.win, doc: { body: {} }, viewRect: env.viewRect }), /截图失败：缺少页面上下文/);
+  await assert.rejects(() => K.captureViewport({ ...env, viewRect: { left: 0, top: 0, width: 0, height: 800 } }), /截图失败：当前视口尺寸无效/);
+  await assert.rejects(() => K.captureViewport({ ...env, viewRect: null }), /截图失败：当前视口尺寸无效/);
+  await assert.rejects(() => K.captureViewport({ ...env, snapdomImpl: 'nope' }), /截图失败：截图引擎不可用/);
+  await assert.rejects(() => K.captureViewport({ ...env, snapdomImpl: null }), /截图失败：截图引擎不可用/);
+});
+
+test('capture canvas helpers validate and crop captures', () => {
+  assert.equal(K.isValidCaptureCanvas({ width: 800, height: 600 }), true);
+  assert.equal(K.isValidCaptureCanvas({ width: 0, height: 600 }), false);
+  assert.equal(K.isValidCaptureCanvas({ width: 800, height: 0.5 }), false);
+  assert.equal(K.isValidCaptureCanvas(null), false);
+  assert.equal(K.isValidCaptureDataUrl('data:image/png;base64,AAAA'), true);
+  assert.equal(K.isValidCaptureDataUrl('data:image/jpeg;base64,AAAA'), true);
+  assert.equal(K.isValidCaptureDataUrl(''), false);
+  assert.equal(K.isValidCaptureDataUrl('https://example.com/a.png'), false);
+  assert.equal(typeof K.cropCaptureCanvas, 'function');
+  assert.equal(typeof K.canvasToPngDataUrl, 'function');
 });
