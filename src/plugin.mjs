@@ -38,7 +38,7 @@ import { StudyAiAssistantSettingTab } from './settings-tab.mjs';
 import { StudyAiAssistantSettingsModal } from './settings-modal.mjs';
 import { StudyAiAssistantAdvancedSettingsModal } from './advanced-settings-modal.mjs';
 import { checkModelAttachment } from './providers.mjs';
-import { canvasToPngDataUrl, captureViewport, describeLimitations } from './capture.mjs';
+import { captureViewport, describeLimitations } from './capture.mjs';
 
 const LOG_PREFIX = '[study-ai-assistant] ';
 
@@ -473,7 +473,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
     }
     if (this._destroyed || !this.panel) return;
     try {
-      const dataUrl = canvasToPngDataUrl(result.canvas);
+      const dataUrl = result.dataUrl;
       this.pendingAttachment = {
         dataUrl,
         width: result.canvas.width,
@@ -512,7 +512,7 @@ export default class StudyAiAssistantPlugin extends Plugin {
     if (this._destroyed || !this.rootEl || this.selectionOverlay) return;
     try {
       const win = this.rootEl.ownerDocument.defaultView || window;
-      const dataUrl = canvasToPngDataUrl(result.canvas);
+      const dataUrl = result.dataUrl;
       const vv = getVisualViewportRect(win);
       this.error = null;
       this.warning = null;

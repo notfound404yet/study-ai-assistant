@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { test, before } = require('node:test');
 
 let G;
@@ -8,6 +10,7 @@ let C;
 let A;
 let P;
 let S;
+let K;
 
 before(async () => {
   G = await import('../src/geometry.mjs');
@@ -15,6 +18,7 @@ before(async () => {
   A = await import('../src/chat.mjs');
   P = await import('../src/providers.mjs');
   S = await import('../src/swipe.mjs');
+  K = await import('../src/capture.mjs');
 });
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `expected ${a} ≈ ${b}`);
@@ -1141,4 +1145,255 @@ test('describeHttpError explains HTTP 402 balance exhaustion without leaking key
   assert.match(raw, /余额不足/);
   assert.ok(raw.includes('balance exhausted'));
   assert.match(A.describeHttpError(402, 'x'.repeat(600)), /余额不足/);
+});
+
+/* ================= 0.4.0: enter to send ================= */
+
+test('shouldSendOnEnter sends on plain Enter on every platform and keeps newline modifiers', () => {
+  assert.equal(A.shouldSendOnEnter({ key: 'Enter' }), true);
+  assert.equal(A.shouldSendOnEnter({ key: 'Enter', ctrlKey: true }), true);
+  assert.equal(A.shouldSendOnEnter({ key: 'Enter', metaKey: true }), true);
+  assert.equal(A.shouldSendOnEnter({ key: 'Enter', shiftKey: true }), false);
+  assert.equal(A.shouldSendOnEnter({ key: 'Enter', altKey: true }), false);
+  assert.equal(A.shouldSendOnEnter({ key: 'Enter', shiftKey: true, ctrlKey: true }), false);
+  assert.equal(A.shouldSendOnEnter({ key: 'Enter', isComposing: true }), false);
+  assert.equal(A.shouldSendOnEnter({ key: 'Enter', keyCode: 229 }), false);
+  assert.equal(A.shouldSendOnEnter({ key: 'Process', keyCode: 229 }), false);
+  assert.equal(A.shouldSendOnEnter({ key: 'a' }), false);
+  assert.equal(A.shouldSendOnEnter({}), false);
+  assert.equal(A.shouldSendOnEnter(null), false);
+  assert.equal(A.shouldSendOnEnter(undefined), false);
+  assert.equal(A.shouldSendOnEnter('Enter'), false);
+});
+
+test('panel key handler sends through shouldSendOnEnter without a mobile exemption', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'panel.mjs'), 'utf8');
+  const start = src.indexOf('  handleInputKeyDown(e) {');
+  assert.ok(start >= 0);
+  const end = src.indexOf('\n  }', start);
+  const body = src.slice(start, end);
+  assert.match(body, /shouldSendOnEnter\(e\)/);
+  assert.match(body, /preventDefault\(\)/);
+  assert.equal(/isMobile/.test(body), false);
+  assert.equal(/isComposing/.test(body), false);
+});
+
+/* ================= 0.4.0: full swipe exit ================= */
+
+test('computeCollapseShift moves the panel fully past its own edge for both sides', () => {
+  assert.equal(S.computeCollapseShift('right', 360), 384);
+  assert.equal(S.computeCollapseShift('left', 360), -384);
+  assert.equal(S.computeCollapseShift('right', 360, 0), 360);
+  assert.equal(S.computeCollapseShift('left', 360, 40), -400);
+  assert.equal(S.computeCollapseShift('right', 0), 344);
+  assert.equal(S.computeCollapseShift('right', -5), 344);
+  assert.equal(S.computeCollapseShift('right', NaN), 344);
+  assert.equal(S.computeCollapseShift(null, 300), 324);
+  assert.equal(S.computeCollapseShift('right', 360, -10), 384);
+  assert.equal(S.computeCollapseShift('right', 360, NaN), 384);
+  assert.ok(S.computeCollapseShift('right', 360) > S.SWIPE_MAX_SHIFT);
+  assert.ok(S.computeCollapseShift('left', 360) < -S.SWIPE_MAX_SHIFT);
+});
+
+test('buildCollapseKeyframes animates from the drag offset to the exit shift', () => {
+  assert.deepEqual(S.buildCollapseKeyframes(48, 384), [
+    { transform: 'translateX(48px)' },
+    { transform: 'translateX(384px)' },
+  ]);
+  assert.deepEqual(S.buildCollapseKeyframes(-30, -384), [
+    { transform: 'translateX(-30px)' },
+    { transform: 'translateX(-384px)' },
+  ]);
+  assert.deepEqual(S.buildCollapseKeyframes(NaN, 300), [
+    { transform: 'translateX(0px)' },
+    { transform: 'translateX(300px)' },
+  ]);
+  assert.ok(S.SWIPE_CLOSE_DURATION_MS >= 180 && S.SWIPE_CLOSE_DURATION_MS <= 240);
+});
+
+test('panel swipe close uses WAAPI exit animation with timeout fallback', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'panel.mjs'), 'utf8');
+  assert.match(src, /animateSwipeClose/);
+  assert.match(src, /computeCollapseShift\(side, width\)/);
+  assert.match(src, /\.animate\(buildCollapseKeyframes\(from, toShift\)/);
+  assert.match(src, /fill: 'forwards'/);
+  assert.match(src, /this\.later\(finish, SWIPE_CLOSE_TIMEOUT_MS\)/);
+  const cancelBody = src.slice(src.indexOf('  cancelSwipe() {'), src.indexOf('  handleInputKeyDown(e) {'));
+  assert.match(cancelBody, /stopSwipeAnimation\(\)/);
+});
+
+/* ================= 0.4.0: capture fidelity and performance ================= */
+
+test('capture options prefer foreignObject rendering with a 3s image timeout', () => {
+  assert.equal(K.CAPTURE_IMAGE_TIMEOUT_MS, 3000);
+  const opts = K.buildCaptureOptions({
+    x: 10,
+    y: 20,
+    width: 800,
+    height: 600,
+    windowWidth: 1024,
+    windowHeight: 768,
+    scrollX: 0,
+    scrollY: 40,
+    scale: 2,
+    backgroundColor: '#ffffff',
+    ignoreElements: () => false,
+    onclone: () => {},
+  });
+  assert.equal(opts.foreignObjectRendering, true);
+  assert.equal(opts.imageTimeout, 3000);
+  assert.equal(opts.scale, 2);
+  assert.equal(opts.useCORS, true);
+  assert.equal(opts.allowTaint, false);
+  assert.equal(opts.logging, false);
+  assert.equal(opts.width, 800);
+  assert.equal(opts.height, 600);
+  assert.equal(typeof opts.ignoreElements, 'function');
+  assert.equal(typeof opts.onclone, 'function');
+  const fb = K.buildFallbackCaptureOptions(opts);
+  assert.notEqual(fb, opts);
+  assert.equal(fb.foreignObjectRendering, false);
+  assert.equal(fb.imageTimeout, 3000);
+  assert.equal(fb.scale, 2);
+  assert.equal(opts.foreignObjectRendering, true);
+  assert.equal(K.buildFallbackCaptureOptions(null), null);
+});
+
+test('fallback policy allows one canvas-renderer retry only after foreignObject failures', () => {
+  assert.equal(K.shouldFallbackToCanvasRenderer('foreignObject', 'encode'), true);
+  assert.equal(K.shouldFallbackToCanvasRenderer('foreignObject', 'error'), true);
+  assert.equal(K.shouldFallbackToCanvasRenderer('foreignObject', 'invalid-canvas'), true);
+  assert.equal(K.shouldFallbackToCanvasRenderer('foreignObject', 'timeout'), false);
+  assert.equal(K.shouldFallbackToCanvasRenderer('canvas', 'encode'), false);
+  assert.equal(K.shouldFallbackToCanvasRenderer('canvas', 'error'), false);
+  assert.equal(K.isValidCaptureCanvas({ width: 800, height: 600 }), true);
+  assert.equal(K.isValidCaptureCanvas({ width: 0, height: 600 }), false);
+  assert.equal(K.isValidCaptureCanvas(null), false);
+  assert.equal(K.isValidCaptureDataUrl('data:image/png;base64,AAAA'), true);
+  assert.equal(K.isValidCaptureDataUrl(''), false);
+});
+
+function fakeCaptureEnv() {
+  const win = {
+    devicePixelRatio: 1,
+    scrollX: 0,
+    scrollY: 0,
+    innerWidth: 1000,
+    innerHeight: 800,
+    getComputedStyle: () => ({ backgroundColor: 'rgb(255, 255, 255)' }),
+  };
+  const doc = {
+    body: { nodeName: 'BODY' },
+    documentElement: { clientWidth: 1000, clientHeight: 800 },
+    querySelectorAll: () => [],
+  };
+  return { win, doc, viewRect: { left: 0, top: 0, width: 1000, height: 800 } };
+}
+
+function fakeCanvas(encode) {
+  const canvas = { width: 1000, height: 800, encodeCalls: 0 };
+  canvas.toDataURL = () => {
+    canvas.encodeCalls += 1;
+    return encode ? encode() : 'data:image/png;base64,QUJD';
+  };
+  return canvas;
+}
+
+test('captureViewport encodes the full image once and requests foreignObject rendering', async () => {
+  const env = fakeCaptureEnv();
+  const calls = [];
+  const canvas = fakeCanvas();
+  const result = await K.captureViewport({
+    ...env,
+    html2canvasImpl: (el, options) => {
+      calls.push(options);
+      return Promise.resolve(canvas);
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].foreignObjectRendering, true);
+  assert.equal(calls[0].imageTimeout, 3000);
+  assert.equal(calls[0].allowTaint, false);
+  assert.equal(calls[0].useCORS, true);
+  assert.equal(canvas.encodeCalls, 1);
+  assert.equal(result.dataUrl, 'data:image/png;base64,QUJD');
+  assert.equal(result.canvas, canvas);
+  assert.equal(result.renderer, 'foreignObject');
+  assert.deepEqual(result.limitations, []);
+  assert.deepEqual(result.viewRect, { left: 0, top: 0, width: 1000, height: 800 });
+});
+
+test('captureViewport falls back once when foreignObject encoding fails and reuses encoded data', async () => {
+  const env = fakeCaptureEnv();
+  const attempts = [];
+  const tainted = fakeCanvas(() => {
+    throw new Error('Tainted canvases may not be exported');
+  });
+  const fallback = fakeCanvas(() => 'data:image/png;base64,RkFMTA==');
+  const result = await K.captureViewport({
+    ...env,
+    html2canvasImpl: (el, options) => {
+      attempts.push(options.foreignObjectRendering);
+      return Promise.resolve(attempts.length === 1 ? tainted : fallback);
+    },
+  });
+  assert.deepEqual(attempts, [true, false]);
+  assert.equal(tainted.encodeCalls, 1);
+  assert.equal(fallback.encodeCalls, 1);
+  assert.equal(result.renderer, 'canvas');
+  assert.equal(result.canvas, fallback);
+  assert.equal(result.dataUrl, 'data:image/png;base64,RkFMTA==');
+  assert.equal(result.limitations.length, 1);
+  assert.equal(result.limitations[0].type, K.CAPTURE_FALLBACK_LIMITATION);
+  assert.match(K.describeLimitations(result.limitations), /\u56de\u9000/);
+});
+
+test('captureViewport falls back when foreignObject rendering rejects', async () => {
+  const env = fakeCaptureEnv();
+  const attempts = [];
+  const fallback = fakeCanvas();
+  const result = await K.captureViewport({
+    ...env,
+    html2canvasImpl: (el, options) => {
+      attempts.push(options.foreignObjectRendering);
+      if (options.foreignObjectRendering) return Promise.reject(new Error('Unable to load SVG'));
+      return Promise.resolve(fallback);
+    },
+  });
+  assert.deepEqual(attempts, [true, false]);
+  assert.equal(result.renderer, 'canvas');
+  assert.equal(result.limitations[0].type, K.CAPTURE_FALLBACK_LIMITATION);
+  assert.equal(fallback.encodeCalls, 1);
+});
+
+test('captureViewport does not retry more than once when the canvas fallback also fails', async () => {
+  const env = fakeCaptureEnv();
+  let attempts = 0;
+  await assert.rejects(
+    () => K.captureViewport({
+      ...env,
+      html2canvasImpl: () => {
+        attempts += 1;
+        return Promise.reject(new Error('render boom'));
+      },
+    }),
+    /\u622a\u56fe\u5931\u8d25\uff1arender boom/,
+  );
+  assert.equal(attempts, 2);
+});
+
+test('captureViewport rejects an empty canvas from both renderers', async () => {
+  const env = fakeCaptureEnv();
+  let attempts = 0;
+  await assert.rejects(
+    () => K.captureViewport({
+      ...env,
+      html2canvasImpl: () => {
+        attempts += 1;
+        return Promise.resolve({ width: 0, height: 0, toDataURL: () => 'data:image/png;base64,AAAA' });
+      },
+    }),
+    /\u622a\u56fe\u5931\u8d25\uff1a\u672a\u751f\u6210\u6709\u6548\u7684\u56fe\u50cf/,
+  );
+  assert.equal(attempts, 2);
 });

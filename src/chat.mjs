@@ -271,3 +271,11 @@ export function buildAuthHeaders(apiKey) {
     Accept: 'application/json',
   };
 }
+
+export function shouldSendOnEnter(e) {
+  if (!e || typeof e !== 'object') return false;
+  if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return false;
+  if (e.key !== 'Enter') return false;
+  if (e.shiftKey || e.altKey) return false;
+  return true;
+}

@@ -91,10 +91,16 @@
   touch-action: pan-y;
 }
 
-.saia-panel.is-swiping {
+.saia-panel.is-swiping,
+.saia-panel.is-closing-swipe {
   transition: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.saia-panel.is-closing-swipe {
+  pointer-events: none;
+  will-change: transform;
 }
 
 .saia-panel-header {

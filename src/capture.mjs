@@ -4,6 +4,8 @@ import { withTimeout } from './chat.mjs';
 
 const CAPTURE_TIMEOUT_MS = 30000;
 const CAPTURE_TIMEOUT_MESSAGE = '截图失败：页面渲染超时（30 秒），请稍后重试';
+export const CAPTURE_IMAGE_TIMEOUT_MS = 3000;
+export const CAPTURE_FALLBACK_LIMITATION = 'foreign-object-fallback';
 const IMG_STATE_ATTR = 'data-saia-img-state';
 const IMG_W_ATTR = 'data-saia-img-w';
 const IMG_H_ATTR = 'data-saia-img-h';
@@ -14,6 +16,7 @@ const LIMITATION_DETAILS = {
   'image-unloaded': '页面中有图片尚未加载完成，已用占位框代替',
   canvas: '页面中的 Canvas 画布无法读取内容，已用占位框代替',
   video: '页面中的视频无法读取当前画面，已用占位框代替',
+  [CAPTURE_FALLBACK_LIMITATION]: '当前设备不支持高保真渲染，已回退到兼容渲染，画面可能与当前阅读界面不同',
 };
 
 function finite(value, fallback) {
@@ -21,7 +24,8 @@ function finite(value, fallback) {
 }
 
 function stripPrefix(message) {
-  const text = String(message == null ? '' : message).replace(/\s+/g, ' ').trim();
+  const raw = message && typeof message === 'object' && typeof message.message === 'string' ? message.message : message;
+  const text = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
   if (!text) return '截图失败：未知错误';
   return text.startsWith('截图失败') ? text : `截图失败：${text}`;
 }
@@ -117,6 +121,54 @@ function resolveClonePath(clonedDoc, path) {
     node = kids[index];
   }
   return node;
+}
+
+export function buildCaptureOptions(params = {}) {
+  const p = params && typeof params === 'object' ? params : {};
+  return {
+    x: finite(p.x, 0),
+    y: finite(p.y, 0),
+    width: finite(p.width, 0),
+    height: finite(p.height, 0),
+    windowWidth: finite(p.windowWidth, 0),
+    windowHeight: finite(p.windowHeight, 0),
+    scrollX: finite(p.scrollX, 0),
+    scrollY: finite(p.scrollY, 0),
+    scale: finite(p.scale, 1),
+    backgroundColor: typeof p.backgroundColor === 'string' && p.backgroundColor ? p.backgroundColor : '#ffffff',
+    logging: false,
+    useCORS: true,
+    allowTaint: false,
+    imageTimeout: CAPTURE_IMAGE_TIMEOUT_MS,
+    foreignObjectRendering: p.foreignObjectRendering !== false,
+    ignoreElements: p.ignoreElements,
+    onclone: p.onclone,
+  };
+}
+
+export function buildFallbackCaptureOptions(options) {
+  if (!options || typeof options !== 'object') return null;
+  return { ...options, foreignObjectRendering: false };
+}
+
+export function isValidCaptureCanvas(canvas) {
+  return (
+    !!canvas
+    && typeof canvas === 'object'
+    && typeof canvas.width === 'number'
+    && typeof canvas.height === 'number'
+    && canvas.width >= 1
+    && canvas.height >= 1
+  );
+}
+
+export function isValidCaptureDataUrl(value) {
+  return typeof value === 'string' && value.startsWith('data:image/');
+}
+
+export function shouldFallbackToCanvasRenderer(renderer, failureKind) {
+  if (renderer !== 'foreignObject') return false;
+  return failureKind === 'error' || failureKind === 'invalid-canvas' || failureKind === 'encode';
 }
 
 export function cropCaptureCanvas(canvas, crop) {
@@ -367,7 +419,7 @@ export async function captureViewport({ win, doc, viewRect, ignoreRoot, html2can
       }
     };
 
-    const opts = {
+    const baseOptions = buildCaptureOptions({
       x: viewLeft,
       y: viewTop,
       width: viewWidth,
@@ -378,10 +430,7 @@ export async function captureViewport({ win, doc, viewRect, ignoreRoot, html2can
       scrollY,
       scale,
       backgroundColor: resolveBackgroundColor(win, doc),
-      logging: false,
-      useCORS: true,
-      allowTaint: false,
-      imageTimeout: 8000,
+      foreignObjectRendering: true,
       ignoreElements: (el) => isIgnored(el),
       onclone: (clonedDoc) => {
         try {
@@ -390,30 +439,78 @@ export async function captureViewport({ win, doc, viewRect, ignoreRoot, html2can
           // never let our clone tweaks abort the render
         }
       },
+    });
+    const fallbackOptions = buildFallbackCaptureOptions(baseOptions);
+
+    const runAttempt = async (options) => {
+      let pending;
+      try {
+        pending = Promise.resolve(html2canvasImpl(doc.body, options));
+      } catch (err) {
+        const failure = new Error(stripPrefix(err));
+        failure.kind = 'error';
+        throw failure;
+      }
+      let canvas;
+      try {
+        canvas = await withTimeout(pending, CAPTURE_TIMEOUT_MS, CAPTURE_TIMEOUT_MESSAGE);
+      } catch (err) {
+        const message = stripPrefix(err);
+        const failure = new Error(message);
+        failure.kind = message.includes('超时') ? 'timeout' : 'error';
+        throw failure;
+      }
+      if (!isValidCaptureCanvas(canvas)) {
+        const failure = new Error('截图失败：未生成有效的图像');
+        failure.kind = 'invalid-canvas';
+        throw failure;
+      }
+      let dataUrl = '';
+      try {
+        dataUrl = canvasToPngDataUrl(canvas);
+      } catch (err) {
+        const failure = new Error(stripPrefix(err));
+        failure.kind = 'encode';
+        throw failure;
+      }
+      if (!isValidCaptureDataUrl(dataUrl)) {
+        const failure = new Error('截图失败：未生成有效的图像');
+        failure.kind = 'encode';
+        throw failure;
+      }
+      return { canvas, dataUrl };
     };
 
-    let pending;
-    try {
-      pending = Promise.resolve(html2canvasImpl(doc.body, opts));
-    } catch (err) {
-      throw new Error(stripPrefix(err));
+    const attempts = [
+      { renderer: 'foreignObject', options: baseOptions },
+      { renderer: 'canvas', options: fallbackOptions },
+    ];
+    let outcome = null;
+    let rendererUsed = '';
+    let lastError = null;
+    for (const attempt of attempts) {
+      try {
+        outcome = await runAttempt(attempt.options);
+        rendererUsed = attempt.renderer;
+        break;
+      } catch (err) {
+        const failure = err instanceof Error ? err : new Error(stripPrefix(err));
+        const kind = err && typeof err === 'object' && typeof err.kind === 'string' ? err.kind : 'error';
+        lastError = failure;
+        if (!attempt.options || !shouldFallbackToCanvasRenderer(attempt.renderer, kind)) throw failure;
+        record(CAPTURE_FALLBACK_LIMITATION);
+      }
     }
-    let canvas;
-    try {
-      canvas = await withTimeout(pending, CAPTURE_TIMEOUT_MS, CAPTURE_TIMEOUT_MESSAGE);
-    } catch (err) {
-      throw new Error(stripPrefix(err));
-    }
-    if (!canvas || typeof canvas.width !== 'number' || typeof canvas.height !== 'number' || canvas.width < 1 || canvas.height < 1) {
-      throw new Error('截图失败：未生成有效的图像');
-    }
+    if (!outcome) throw lastError || new Error('截图失败：未生成有效的图像');
 
     const limitations = [];
     for (const [type, count] of counts) {
       limitations.push({ type, detail: LIMITATION_DETAILS[type], count });
     }
     return {
-      canvas,
+      canvas: outcome.canvas,
+      dataUrl: outcome.dataUrl,
+      renderer: rendererUsed,
       limitations,
       scale,
       viewRect: { left: viewLeft, top: viewTop, width: viewWidth, height: viewHeight },

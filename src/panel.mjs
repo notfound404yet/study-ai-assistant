@@ -1,9 +1,13 @@
 import { MarkdownRenderer, Platform, setIcon } from 'obsidian';
-import { MAX_INPUT_CHARS, canSend, sanitizeModelMarkdown } from './chat.mjs';
+import { MAX_INPUT_CHARS, canSend, sanitizeModelMarkdown, shouldSendOnEnter } from './chat.mjs';
 import { copyText, createEl } from './dom.mjs';
 import {
+  SWIPE_CLOSE_DURATION_MS,
+  SWIPE_CLOSE_TIMEOUT_MS,
   SWIPE_ZONE_WIDTH,
+  buildCollapseKeyframes,
   clampSwipeShift,
+  computeCollapseShift,
   hasOutwardIntent,
   isCollapseSwipe,
   isInSwipeZone,
@@ -41,6 +45,7 @@ export class ChatPanel {
     this.timers = new Set();
     this.mdSeq = 0;
     this.swipe = null;
+    this.closingSwipe = null;
     this.headerEl = null;
 
     this.build();
@@ -188,7 +193,7 @@ export class ChatPanel {
       type: 'button',
       text: '发送',
       'aria-label': '发送',
-      title: '发送（Ctrl/⌘ + Enter）',
+      title: '发送（Enter 发送，Shift+Enter 换行）',
     });
     bar.appendChild(this.toolsEl);
     bar.appendChild(this.sendBtn);
@@ -253,7 +258,7 @@ export class ChatPanel {
   }
 
   handleSwipeStart(e) {
-    if (this.destroyed || !this.isOpen || this.swipe || !e) return;
+    if (this.destroyed || !this.isOpen || this.swipe || this.closingSwipe || !e) return;
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target;
@@ -303,6 +308,7 @@ export class ChatPanel {
     }
     if (e.cancelable) e.preventDefault();
     const shift = clampSwipeShift(s.side, dx);
+    s.shift = shift;
     this.panelEl.style.transform = shift ? `translateX(${shift}px)` : '';
   }
 
@@ -314,39 +320,135 @@ export class ChatPanel {
     s.dx = dx;
     s.dy = dy;
     const shouldClose = !cancelled && isCollapseSwipe(s.side, dx, dy);
-    this.cancelSwipe();
-    if (!shouldClose || this.destroyed) return;
+    if (!shouldClose) {
+      this.cancelSwipe();
+      return;
+    }
+    const fromShift = clampSwipeShift(s.side, dx);
+    this.swipe = null;
+    this.releaseSwipePointer(s);
+    if (this.destroyed) {
+      this.resetSwipeStyles();
+      return;
+    }
+    this.animateSwipeClose(s.side, fromShift);
+  }
+
+  releaseSwipePointer(s) {
+    if (!this.panelEl || !s || !s.captured) return;
+    try {
+      if (typeof this.panelEl.hasPointerCapture === 'function' && this.panelEl.hasPointerCapture(s.id)) {
+        this.panelEl.releasePointerCapture(s.id);
+      }
+    } catch {
+      // pointer capture release is best-effort
+    }
+  }
+
+  resetSwipeStyles() {
+    if (!this.panelEl) return;
+    this.panelEl.classList.remove('is-swiping', 'is-closing-swipe');
+    this.panelEl.style.transform = '';
+  }
+
+  animateSwipeClose(side, fromShift) {
+    if (!this.panelEl || this.closingSwipe || this.destroyed) return;
+    let width = 0;
+    try {
+      const rect = this.panelEl.getBoundingClientRect();
+      width = rect && Number.isFinite(rect.width) ? rect.width : 0;
+    } catch {
+      width = 0;
+    }
+    if (!(width > 0)) width = this.panelEl.offsetWidth;
+    const toShift = computeCollapseShift(side, width);
+    const from = Number.isFinite(fromShift) ? fromShift : 0;
+    this.panelEl.classList.remove('is-swiping');
+    this.panelEl.classList.add('is-closing-swipe');
+    this.panelEl.style.transform = '';
+    const state = { anim: null, timer: null, finished: false };
+    this.closingSwipe = state;
+    const finish = () => this.finishSwipeClose(state);
+    let animated = false;
+    try {
+      if (typeof this.panelEl.animate === 'function') {
+        const anim = this.panelEl.animate(buildCollapseKeyframes(from, toShift), {
+          duration: SWIPE_CLOSE_DURATION_MS,
+          easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)',
+          fill: 'forwards',
+        });
+        state.anim = anim || null;
+        if (anim && anim.finished && typeof anim.finished.then === 'function') {
+          anim.finished.then(finish, () => {});
+          animated = true;
+        } else if (anim) {
+          anim.onfinish = finish;
+          animated = true;
+        }
+      }
+    } catch {
+      animated = false;
+    }
+    if (!animated) {
+      finish();
+      return;
+    }
+    state.timer = this.later(finish, SWIPE_CLOSE_TIMEOUT_MS);
+  }
+
+  finishSwipeClose(state) {
+    if (!state || state.finished) return;
+    state.finished = true;
+    if (this.closingSwipe === state) this.closingSwipe = null;
+    if (state.timer !== null) {
+      clearTimeout(state.timer);
+      this.timers.delete(state.timer);
+      state.timer = null;
+    }
+    const anim = state.anim;
+    state.anim = null;
+    if (anim) {
+      try {
+        anim.cancel();
+      } catch {
+        // ignore cancel failures
+      }
+    }
+    this.resetSwipeStyles();
+    if (this.destroyed) return;
     if (this.plugin && typeof this.plugin.closePanel === 'function') this.plugin.closePanel();
+  }
+
+  stopSwipeAnimation() {
+    const state = this.closingSwipe;
+    this.closingSwipe = null;
+    if (!state) return;
+    state.finished = true;
+    if (state.timer !== null) {
+      clearTimeout(state.timer);
+      this.timers.delete(state.timer);
+      state.timer = null;
+    }
+    if (state.anim) {
+      try {
+        state.anim.cancel();
+      } catch {
+        // ignore cancel failures
+      }
+      state.anim = null;
+    }
   }
 
   cancelSwipe() {
     const s = this.swipe;
     this.swipe = null;
-    if (!this.panelEl) return;
-    if (s && s.captured) {
-      try {
-        if (typeof this.panelEl.hasPointerCapture === 'function' && this.panelEl.hasPointerCapture(s.id)) {
-          this.panelEl.releasePointerCapture(s.id);
-        }
-      } catch {
-        // pointer capture release is best-effort
-      }
-    }
-    this.panelEl.classList.remove('is-swiping');
-    this.panelEl.style.transform = '';
+    this.releaseSwipePointer(s);
+    this.stopSwipeAnimation();
+    this.resetSwipeStyles();
   }
 
   handleInputKeyDown(e) {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key !== 'Enter') return;
-    const mod = e.ctrlKey || e.metaKey;
-    if (mod) {
-      e.preventDefault();
-      void this.plugin.sendCurrentDraft();
-      return;
-    }
-    if (Platform.isMobile || Platform.isMobileApp === true) return;
-    if (e.shiftKey || e.altKey) return;
+    if (!shouldSendOnEnter(e)) return;
     e.preventDefault();
     void this.plugin.sendCurrentDraft();
   }
@@ -617,6 +719,7 @@ export class ChatPanel {
     if (this.destroyed) return;
     this.destroyed = true;
     this.swipe = null;
+    this.stopSwipeAnimation();
     for (const id of this.timers) clearTimeout(id);
     this.timers.clear();
     for (const [target, type, handler, options] of this.listeners) {
